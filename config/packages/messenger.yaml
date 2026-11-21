@@ -1,10 +1,17 @@
 framework:
     messenger:
+        failure_transport: failed
+
         transports:
-            # Phase 2: the ingestion adapters dispatch NormalizedHotelEvent /
-            # NormalizedRoomEvent here; the supplier-ingestion runtime consumes it.
-            ingestion: 'doctrine://default?queue_name=ingestion&auto_setup=1'
+            ingestion:
+                dsn: 'doctrine://default?queue_name=ingestion&auto_setup=1'
+                retry_strategy:
+                    max_retries: 3
+                    delay: 1000
+                    multiplier: 2
+                    max_delay: 60000
+            failed: 'doctrine://default?queue_name=failed&auto_setup=1'
             sync: 'sync://'
 
         routing:
-            # Phase 2: 'App\IngestionFeature\...': ingestion
+            App\CatalogFeature\API\Event\NormalizedHotelEvent: ingestion

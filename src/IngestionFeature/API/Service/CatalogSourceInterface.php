@@ -4,10 +4,18 @@ declare(strict_types=1);
 
 namespace App\IngestionFeature\API\Service;
 
+use App\IngestionFeature\Domain\NormalizedHotel;
+
 /**
- * The Ingestion feature's public port: a catalog pull adapter (jsonl / xml /
- * scroll) emits normalized events into the ingestion queue. Filled in Phase 2.
+ * Port for pulling one supplier's catalog. A new supplier is a new adapter
+ * behind this port; cross-cutting concerns (rate limit) wrap it as decorators.
  */
 interface CatalogSourceInterface
 {
+    /**
+     * Streams the catalog page by page. One yield = one fetched supplier page.
+     *
+     * @return iterable<list<NormalizedHotel>>
+     */
+    public function pull(): iterable;
 }

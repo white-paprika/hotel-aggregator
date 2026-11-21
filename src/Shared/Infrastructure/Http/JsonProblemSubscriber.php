@@ -18,6 +18,10 @@ use Symfony\Component\HttpKernel\KernelEvents;
  */
 final class JsonProblemSubscriber implements EventSubscriberInterface
 {
+    public function __construct(private readonly string $environment)
+    {
+    }
+
     public function onKernelException(ExceptionEvent $event): void
     {
         $throwable = $event->getThrowable();
@@ -26,11 +30,16 @@ final class JsonProblemSubscriber implements EventSubscriberInterface
             ? $throwable->getStatusCode()
             : Response::HTTP_INTERNAL_SERVER_ERROR;
 
+        // Dev/test show the real message; prod returns our sentence, not internals.
+        $detail = $this->environment !== 'prod'
+            ? $throwable->getMessage()
+            : 'The request could not be processed.';
+
         $event->setResponse(new JsonResponse([
             'type' => 'about:blank',
             'title' => Response::$statusTexts[$status] ?? 'Error',
             'status' => $status,
-            'detail' => $throwable->getMessage(),
+            'detail' => $detail,
         ], $status));
     }
 

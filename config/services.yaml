@@ -15,8 +15,73 @@ services:
             - '../src/CatalogFeature/Domain/ValueObject/'
 
     # ---- Ports (hexagonal seams) -----------------------------------------
+    App\Shared\Infrastructure\Http\JsonProblemSubscriber:
+        arguments:
+            $environment: '%kernel.environment%'
+
     App\CatalogFeature\API\Service\HotelCatalogInterface:
         alias: App\CatalogFeature\Application\ApiService\HotelCatalogService
 
-    App\CatalogFeature\Domain\Repository\HotelRepositoryInterface:
-        alias: App\CatalogFeature\Infrastructure\Repository\DoctrineHotelRepository
+    App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface:
+        alias: App\CatalogFeature\Infrastructure\Repository\DoctrineCanonicalHotelRepository
+
+    App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface:
+        alias: App\CatalogFeature\Infrastructure\Repository\DoctrineSupplierHotelLinkRepository
+
+    App\CatalogFeature\Domain\Repository\SupplierRoomTypeLinkRepositoryInterface:
+        alias: App\CatalogFeature\Infrastructure\Repository\DoctrineSupplierRoomTypeLinkRepository
+
+    App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface:
+        alias: App\CatalogFeature\Infrastructure\Repository\DoctrineIngestionInboxRepository
+
+    App\CatalogFeature\Domain\Port\HotelMatcher:
+        alias: App\CatalogFeature\Infrastructure\Matcher\DeterministicHotelMatcher
+
+    App\CatalogFeature\Domain\Port\RoomTypeMatcher:
+        alias: App\CatalogFeature\Infrastructure\Matcher\DeclaredVocabularyRoomTypeMatcher
+
+    # ---- Ingestion: raw adapter + rate-limit decorator per supplier ----------
+    ingestion.source.s1:
+        class: App\IngestionFeature\Infrastructure\Adapter\Supplier1JsonlAdapter
+        arguments:
+            $client: '@s1.client'
+            $integrationLogger: '@monolog.logger.integration'
+
+    ingestion.source.s2:
+        class: App\IngestionFeature\Infrastructure\Adapter\Supplier2XmlAdapter
+        arguments:
+            $client: '@s2.client'
+            $integrationLogger: '@monolog.logger.integration'
+
+    ingestion.source.s3:
+        class: App\IngestionFeature\Infrastructure\Adapter\Supplier3ScrollAdapter
+        arguments:
+            $client: '@s3.client'
+            $integrationLogger: '@monolog.logger.integration'
+
+    ingestion.source.s1.limited:
+        class: App\IngestionFeature\Infrastructure\RateLimiter\SupplierRateLimitDecorator
+        arguments:
+            $inner: '@ingestion.source.s1'
+            $limiterFactory: '@limiter.s1_catalog'
+            $supplierCode: 's1'
+        tags:
+            - { name: 'ingestion.catalog_source', key: 's1' }
+
+    ingestion.source.s2.limited:
+        class: App\IngestionFeature\Infrastructure\RateLimiter\SupplierRateLimitDecorator
+        arguments:
+            $inner: '@ingestion.source.s2'
+            $limiterFactory: '@limiter.s2_catalog'
+            $supplierCode: 's2'
+        tags:
+            - { name: 'ingestion.catalog_source', key: 's2' }
+
+    ingestion.source.s3.limited:
+        class: App\IngestionFeature\Infrastructure\RateLimiter\SupplierRateLimitDecorator
+        arguments:
+            $inner: '@ingestion.source.s3'
+            $limiterFactory: '@limiter.s3_catalog'
+            $supplierCode: 's3'
+        tags:
+            - { name: 'ingestion.catalog_source', key: 's3' }

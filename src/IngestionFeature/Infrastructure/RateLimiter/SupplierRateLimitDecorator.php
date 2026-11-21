@@ -1,0 +1,50 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\IngestionFeature\Infrastructure\RateLimiter;
+
+use App\IngestionFeature\API\Service\CatalogSourceInterface;
+use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
+use Symfony\Component\RateLimiter\RateLimiterFactory;
+
+/**
+ * Port decorator: one token per fetched page, state shared in Redis
+ * (symfony/rate-limiter + RedisStore). The pull is the one place allowed to
+ * wait — a short wait is fine, a very long one (S2's 10-minute window) aborts
+ * with a clear "re-run later" instead of blocking the batch.
+ */
+final class SupplierRateLimitDecorator implements CatalogSourceInterface
+{
+    private const MAX_WAIT_SECONDS = 30;
+
+    public function __construct(
+        private readonly CatalogSourceInterface $inner,
+        private readonly RateLimiterFactory $limiterFactory,
+        private readonly string $supplierCode,
+    ) {
+    }
+
+    public function pull(): iterable
+    {
+        $limiter = $this->limiterFactory->create();
+
+        foreach ($this->inner->pull() as $page) {
+            $rateLimit = $limiter->reserve(1);
+
+            if ($rateLimit->getWaitDuration() > self::MAX_WAIT_SECONDS) {
+                throw new SupplierPullFailedException(
+                    $this->supplierCode,
+                    sprintf(
+                        'catalog rate limit exhausted; retry in ~%d seconds',
+                        (int) $rateLimit->getWaitDuration(),
+                    ),
+                );
+            }
+
+            $rateLimit->wait();
+
+            yield $page;
+        }
+    }
+}

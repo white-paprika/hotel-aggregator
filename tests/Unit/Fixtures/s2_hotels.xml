@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<hotels generated_at="2026-01-01T00:00:00Z"><hotel id="S2-H-00001" stars="3" updated_at="2026-01-01T00:00:01Z"><name>Ibis Moscow</name><city>Moscow</city><address>1 Ibis Way</address><coordinates lat="55.7" lng="37.6" /><rooms><room><type>Standard Twin</type><capacity>2</capacity><rooms_count>5</rooms_count><price_per_night currency="RUB">8500.00</price_per_night><cancellation_policy><type>free_until</type><free_until>2026-05-31</free_until><penalty_percent>0</penalty_percent></cancellation_policy></room></rooms></hotel></hotels>

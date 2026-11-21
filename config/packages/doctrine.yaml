@@ -2,6 +2,8 @@ doctrine:
     dbal:
         url: '%env(resolve:DATABASE_URL)%'
         server_version: '16'
+        types:
+            jsonb: App\CatalogFeature\Infrastructure\Persistence\Doctrine\Type\JsonbType
     orm:
         auto_generate_proxy_classes: true
         enable_lazy_ghost_objects: true
