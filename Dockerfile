@@ -1,0 +1,15 @@
+FROM dunglas/frankenphp:1-php8.3
+
+WORKDIR /app
+
+RUN install-php-extensions pdo_pgsql @composer
+
+COPY composer.json composer.lock ./
+RUN composer install --no-dev --no-interaction --prefer-dist --no-scripts
+
+COPY . /app
+RUN composer dump-autoload --no-dev --no-interaction
+
+EXPOSE 80
+
+CMD ["frankenphp", "run", "--config", "/app/Caddyfile"]
