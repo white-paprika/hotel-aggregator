@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Tests\Unit\CatalogFeature\Domain;
 
+use App\CatalogFeature\Domain\Exception\IngestionDataException;
 use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
 use PHPUnit\Framework\TestCase;
 
@@ -37,5 +38,29 @@ final class CanonicalHotelFactoryTest extends TestCase
         self::assertSame('55.7558', $hotel->getGeoPoint()->getLatitude());
         self::assertSame('s1', $hotel->getPrimarySupplierCode());
         self::assertSame('2026-01-01T00:10:03+00:00', $hotel->getUpdatedAt()->format(\DateTimeInterface::ATOM));
+    }
+
+    public function testRejectsOutOfRangeStarRatingAsDataException(): void
+    {
+        $factory = new CanonicalHotelFactory();
+
+        $this->expectException(IngestionDataException::class);
+
+        $factory->create(
+            null,
+            'Bad Hotel',
+            'Moscow',
+            null,
+            null,
+            '55.7',
+            '37.6',
+            99, // violates the 1..5 invariant in StarRating
+            null,
+            null,
+            null,
+            [],
+            's1',
+            new \DateTimeImmutable('2026-01-01T00:10:03Z'),
+        );
     }
 }

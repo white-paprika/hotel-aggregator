@@ -7,7 +7,6 @@ namespace App\CatalogFeature\Application;
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Domain\Entity\CanonicalHotel;
 use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
-use App\CatalogFeature\Domain\Port\HotelMatcher;
 use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
@@ -21,7 +20,6 @@ final class CanonicalHotelWriter
 {
     public function __construct(
         private readonly IngestionInboxRepositoryInterface $inbox,
-        private readonly HotelMatcher $hotelMatcher,
         private readonly CanonicalHotelRepositoryInterface $hotels,
         private readonly SupplierHotelLinkRepositoryInterface $links,
         private readonly CanonicalHotelFactory $factory,

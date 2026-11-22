@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\CatalogFeature\Application\Model;
 
+use App\CatalogFeature\Domain\Entity\CanonicalHotel;
 use App\CatalogFeature\Domain\Entity\Hotel;
 use App\CatalogFeature\Domain\Interactor\CatalogHealthInteractor;
 use App\CatalogFeature\Domain\Interactor\ListHotelsByCityInteractor;
@@ -26,7 +27,7 @@ final class HotelCatalogManager
     }
 
     /**
-     * @return Hotel[]
+     * @return CanonicalHotel[]
      */
     public function listByCity(string $city): array
     {
