@@ -40,6 +40,9 @@ services:
     App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface:
         alias: App\CatalogFeature\Infrastructure\Repository\DoctrineIngestionInboxRepository
 
+    App\CatalogFeature\Domain\Repository\IngestionFailureRepositoryInterface:
+        alias: App\CatalogFeature\Infrastructure\Repository\DoctrineIngestionFailureRepository
+
     App\CatalogFeature\Domain\Port\HotelMatcher:
         alias: App\CatalogFeature\Infrastructure\Matcher\DeterministicHotelMatcher
 

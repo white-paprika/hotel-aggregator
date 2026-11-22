@@ -41,6 +41,7 @@ abstract class IngestionFunctionalTestCase extends KernelTestCase
         foreach ([
             'messenger_messages',
             'poisoned_messages',
+            'ingestion_failures',
             'ingestion_inbox',
             'supplier_room_type_links',
             'supplier_hotel_links',
@@ -62,6 +63,7 @@ abstract class IngestionFunctionalTestCase extends KernelTestCase
                 SupplierRoomTypeLink::class,
                 IngestionInbox::class,
                 \App\Shared\Infrastructure\Persistence\Doctrine\Entity\PoisonedMessage::class,
+                \App\CatalogFeature\Infrastructure\Persistence\Doctrine\Entity\IngestionFailure::class,
             ],
         ));
     }
@@ -100,6 +102,7 @@ SQL);
         string $supplierCode = 's1',
         string $name = 'Test Hotel',
         ?string $messageId = null,
+        int $starRating = 4,
     ): NormalizedHotelEvent {
         return new NormalizedHotelEvent(
             messageId: $messageId ?? (string) \Symfony\Component\Uid\Uuid::v7(),
@@ -112,7 +115,7 @@ SQL);
             address: '1 Test Street',
             latitude: '55.7',
             longitude: '37.6',
-            starRating: 4,
+            starRating: $starRating,
             description: null,
             checkInTime: null,
             checkOutTime: null,
