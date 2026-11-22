@@ -4,15 +4,25 @@ framework:
 
         transports:
             ingestion:
-                dsn: 'doctrine://default?queue_name=ingestion&auto_setup=1'
+                dsn: '%env(MESSENGER_TRANSPORT_DSN)%'
                 serializer: 'App\Shared\Infrastructure\Messenger\PoisonTolerantSerializer'
                 retry_strategy:
                     max_retries: 3
                     delay: 1000
                     multiplier: 2
                     max_delay: 60000
-            failed: 'doctrine://default?queue_name=failed&auto_setup=1'
+            failed: '%env(FAILED_TRANSPORT_DSN)%'
             sync: 'sync://'
 
         routing:
             App\CatalogFeature\API\Event\NormalizedHotelEvent: ingestion
+
+# Functional tests verify the application machinery (writer, outbox, relay with
+# a fake sender), not the broker: sync transports keep the test container free
+# of the ext-amqp extension. The real AMQP path is verified live in compose.
+when@test:
+    framework:
+        messenger:
+            transports:
+                ingestion: 'sync://'
+                failed: 'sync://'

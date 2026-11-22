@@ -4,19 +4,20 @@ declare(strict_types=1);
 
 namespace App\Tests\Functional\Ingestion;
 
+use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Application\MessageHandler\NormalizedHotelEventHandler;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\Application\IngestSupplier;
 use App\IngestionFeature\Domain\NormalizedHotel;
-use Symfony\Component\Messenger\Transport\Receiver\ReceiverInterface;
 
 /**
- * End-to-end: pull (Stage A) enqueues link snapshots + events atomically, the
- * handler (Stage B) drains them into the canonical model.
+ * End-to-end over the outbox: pull (Stage A) writes the link snapshot + the
+ * outbox row atomically; the relay would publish it to RabbitMQ; here we
+ * decode the outbox payload and run the handler (Stage B) directly.
  */
 final class IngestSupplierTest extends IngestionFunctionalTestCase
 {
-    public function testPullEnqueuesAndHandlerWritesCanonical(): void
+    public function testPullWritesLinkAndOutboxAtomicallyThenHandlerWritesCanonical(): void
     {
         $source = new class implements CatalogSourceInterface {
             public function pull(): iterable
@@ -50,9 +51,9 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
         // Stage A
         self::assertSame(1, $ingest->ingest('s1', $source));
 
-        // Link snapshot + queue row committed atomically by the pull.
+        // Link snapshot + outbox row committed atomically by the pull.
         self::assertSame(1, $this->countRows('supplier_hotel_links'));
-        self::assertSame(1, $this->countRows('messenger_messages'));
+        self::assertSame(1, $this->countRows('outbox_messages'));
 
         $raw = $this->entityManager->getConnection()->executeQuery(
             "SELECT raw_payload FROM supplier_hotel_links
@@ -61,28 +62,29 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
         self::assertIsString($raw);
         self::assertStringContainsString('Hotel Seven', $raw);
 
-        // Stage B: drain the queue through the real handler.
-        /** @var ReceiverInterface $transport */
-        $transport = static::getContainer()->get('messenger.transport.ingestion');
+        // Stage B: decode the outbox payload exactly as the relay's consumer would receive it.
+        $payload = $this->entityManager->getConnection()->executeQuery(
+            'SELECT payload, message_type FROM outbox_messages ORDER BY created_at ASC LIMIT 1',
+        )->fetchAssociative();
+
+        self::assertNotFalse($payload);
+        self::assertSame(NormalizedHotelEvent::class, $payload['message_type']);
+
+        $event = unserialize($payload['payload'], ['allowed_classes' => true]);
+        self::assertInstanceOf(NormalizedHotelEvent::class, $event);
+
         /** @var NormalizedHotelEventHandler $handler */
         $handler = static::getContainer()->get(NormalizedHotelEventHandler::class);
+        $handler($event);
 
-        $handled = 0;
-        foreach ($transport->get() as $envelope) {
-            $handler($envelope->getMessage());
-            $transport->ack($envelope);
-            ++$handled;
-        }
-
-        self::assertSame(1, $handled);
         self::assertSame(1, $this->countRows('canonical_hotels'));
         self::assertSame(1, $this->countRows('ingestion_inbox'));
 
-        $link = $this->entityManager->getConnection()->executeQuery(
+        $linkFk = $this->entityManager->getConnection()->executeQuery(
             "SELECT canonical_hotel_id FROM supplier_hotel_links
              WHERE supplier_code = 's1' AND supplier_hotel_id = 'S1-H-000007'",
         )->fetchOne();
-        self::assertNotFalse($link);
-        self::assertNotNull($link);
+        self::assertNotFalse($linkFk);
+        self::assertNotNull($linkFk);
     }
 }

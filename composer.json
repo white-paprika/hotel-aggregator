@@ -12,6 +12,7 @@
         "doctrine/orm": "^3.8",
         "predis/predis": "^3.7",
         "runtime/frankenphp-symfony": "^1.0",
+        "symfony/amqp-messenger": "7.4.*",
         "symfony/clock": "7.4.*",
         "symfony/console": "7.4.*",
         "symfony/doctrine-messenger": "7.4.*",

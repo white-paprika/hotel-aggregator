@@ -40,6 +40,7 @@ abstract class IngestionFunctionalTestCase extends KernelTestCase
 
         foreach ([
             'messenger_messages',
+            'outbox_messages',
             'poisoned_messages',
             'ingestion_failures',
             'ingestion_inbox',
@@ -64,6 +65,7 @@ abstract class IngestionFunctionalTestCase extends KernelTestCase
                 IngestionInbox::class,
                 \App\Shared\Infrastructure\Persistence\Doctrine\Entity\PoisonedMessage::class,
                 \App\CatalogFeature\Infrastructure\Persistence\Doctrine\Entity\IngestionFailure::class,
+                \App\IngestionFeature\Infrastructure\Persistence\Doctrine\Entity\OutboxMessage::class,
             ],
         ));
     }

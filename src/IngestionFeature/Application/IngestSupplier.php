@@ -8,22 +8,22 @@ use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\Domain\NormalizedHotel;
+use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
-use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Uid\Uuid;
 
 /**
  * Stage A use case: for every pulled hotel, in ONE transaction — upsert the
- * raw snapshot into the provenance bridge and dispatch the small normalized
- * event. Both writes commit together on the same connection: the Doctrine
- * transport is the outbox (no dual-write, no relay).
+ * raw snapshot into the provenance bridge and append the small normalized
+ * event to the transactional outbox. The relay publishes the outbox to
+ * RabbitMQ (at-least-once; the consumer's inbox dedupes).
  */
 final class IngestSupplier
 {
     public function __construct(
         private readonly EntityManagerInterface $entityManager,
         private readonly SupplierHotelLinkRepositoryInterface $links,
-        private readonly MessageBusInterface $messageBus,
+        private readonly OutboxRepositoryInterface $outbox,
     ) {
     }
 
@@ -33,14 +33,16 @@ final class IngestSupplier
 
         foreach ($source->pull() as $page) {
             foreach ($page as $hotel) {
-                $this->entityManager->wrapInTransaction(function () use ($hotel): void {
+                $event = $this->toEvent($hotel);
+
+                $this->entityManager->wrapInTransaction(function () use ($hotel, $event): void {
                     $this->links->upsertRaw(
                         $hotel->supplierCode,
                         $hotel->supplierHotelId,
                         $hotel->rawPayload,
                     );
 
-                    $this->messageBus->dispatch($this->toEvent($hotel));
+                    $this->outbox->append(NormalizedHotelEvent::class, serialize($event));
                 });
 
                 ++$enqueued;

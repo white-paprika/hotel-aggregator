@@ -43,6 +43,14 @@ services:
     App\CatalogFeature\Domain\Repository\IngestionFailureRepositoryInterface:
         alias: App\CatalogFeature\Infrastructure\Repository\DoctrineIngestionFailureRepository
 
+    App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface:
+        alias: App\IngestionFeature\Infrastructure\Repository\DoctrineOutboxRepository
+
+    App\IngestionFeature\Application\OutboxRelay:
+        arguments:
+            $sender: '@messenger.transport.ingestion'
+            $integrationLogger: '@monolog.logger.integration'
+
     App\CatalogFeature\Domain\Port\HotelMatcher:
         alias: App\CatalogFeature\Infrastructure\Matcher\DeterministicHotelMatcher
 
