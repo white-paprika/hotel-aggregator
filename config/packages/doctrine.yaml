@@ -18,6 +18,12 @@ doctrine:
                 dir: '%kernel.project_dir%/src/CatalogFeature/Infrastructure/Persistence/Doctrine/Entity'
                 prefix: 'App\CatalogFeature\Infrastructure\Persistence\Doctrine\Entity'
                 alias: Catalog
+            shared:
+                type: attribute
+                is_bundle: false
+                dir: '%kernel.project_dir%/src/Shared/Infrastructure/Persistence/Doctrine/Entity'
+                prefix: 'App\Shared\Infrastructure\Persistence\Doctrine\Entity'
+                alias: Shared
 
 when@prod:
     doctrine:

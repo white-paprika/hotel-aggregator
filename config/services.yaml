@@ -23,6 +23,7 @@ services:
         arguments:
             $inner: '@messenger.default_serializer'
             $logger: '@monolog.logger.integration'
+            $quarantine: '@App\Shared\Infrastructure\Messenger\PoisonedMessageQuarantine'
 
     App\CatalogFeature\API\Service\HotelCatalogInterface:
         alias: App\CatalogFeature\Application\ApiService\HotelCatalogService

@@ -40,6 +40,7 @@ abstract class IngestionFunctionalTestCase extends KernelTestCase
 
         foreach ([
             'messenger_messages',
+            'poisoned_messages',
             'ingestion_inbox',
             'supplier_room_type_links',
             'supplier_hotel_links',
@@ -60,6 +61,7 @@ abstract class IngestionFunctionalTestCase extends KernelTestCase
                 CanonicalRoomType::class,
                 SupplierRoomTypeLink::class,
                 IngestionInbox::class,
+                \App\Shared\Infrastructure\Persistence\Doctrine\Entity\PoisonedMessage::class,
             ],
         ));
     }
