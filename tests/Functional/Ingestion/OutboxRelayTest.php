@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace App\Tests\Functional\Ingestion;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
-use App\IngestionFeature\Application\OutboxRelay;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
+use App\IngestionFeature\Domain\Repository\UnitOfWorkInterface;
+use App\IngestionFeature\Infrastructure\Messenger\OutboxRelay;
 use Psr\Log\NullLogger;
 use Symfony\Component\Messenger\Envelope;
 use Symfony\Component\Messenger\Transport\Sender\SenderInterface;
@@ -20,6 +21,7 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
     public function testDrainPublishesAndMarksRows(): void
     {
         $outbox = static::getContainer()->get(OutboxRepositoryInterface::class);
+        $unitOfWork = static::getContainer()->get(UnitOfWorkInterface::class);
 
         $event = $this->event('S1-H-000009', '2026-01-01T00:10:03Z');
         $outbox->append(NormalizedHotelEvent::class, serialize($event));
@@ -40,7 +42,7 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
             }
         };
 
-        $relay = new OutboxRelay($this->entityManager, $outbox, $sender, new NullLogger());
+        $relay = new OutboxRelay($unitOfWork, $outbox, $sender, new NullLogger());
 
         self::assertSame(2, $relay->drain(10));
         self::assertCount(2, $sent);
@@ -52,6 +54,7 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
     public function testDrainKeepsRowsPendingWhenSenderFails(): void
     {
         $outbox = static::getContainer()->get(OutboxRepositoryInterface::class);
+        $unitOfWork = static::getContainer()->get(UnitOfWorkInterface::class);
 
         $event = $this->event('S1-H-000010', '2026-01-01T00:10:03Z');
         $outbox->append(NormalizedHotelEvent::class, serialize($event));
@@ -63,7 +66,7 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
             }
         };
 
-        $relay = new OutboxRelay($this->entityManager, $outbox, $sender, new NullLogger());
+        $relay = new OutboxRelay($unitOfWork, $outbox, $sender, new NullLogger());
 
         self::assertSame(0, $relay->drain(10));
         self::assertSame(1, $this->pendingCount());

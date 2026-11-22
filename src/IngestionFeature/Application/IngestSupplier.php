@@ -9,7 +9,7 @@ use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
-use Doctrine\ORM\EntityManagerInterface;
+use App\IngestionFeature\Domain\Repository\UnitOfWorkInterface;
 use Symfony\Component\Uid\Uuid;
 
 /**
@@ -21,7 +21,7 @@ use Symfony\Component\Uid\Uuid;
 final class IngestSupplier
 {
     public function __construct(
-        private readonly EntityManagerInterface $entityManager,
+        private readonly UnitOfWorkInterface $unitOfWork,
         private readonly SupplierHotelLinkRepositoryInterface $links,
         private readonly OutboxRepositoryInterface $outbox,
     ) {
@@ -35,7 +35,7 @@ final class IngestSupplier
             foreach ($page as $hotel) {
                 $event = $this->toEvent($hotel);
 
-                $this->entityManager->wrapInTransaction(function () use ($hotel, $event): void {
+                $this->unitOfWork->transactional(function () use ($hotel, $event): void {
                     $this->links->upsertRaw(
                         $hotel->supplierCode,
                         $hotel->supplierHotelId,

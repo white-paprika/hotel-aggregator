@@ -2,26 +2,27 @@
 
 declare(strict_types=1);
 
-namespace App\IngestionFeature\Application;
+namespace App\IngestionFeature\Infrastructure\Messenger;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
-use Doctrine\ORM\EntityManagerInterface;
+use App\IngestionFeature\Domain\Repository\UnitOfWorkInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\Messenger\Envelope;
 use Symfony\Component\Messenger\Transport\Sender\SenderInterface;
 
 /**
- * The outbox relay: claims pending rows (FOR UPDATE SKIP LOCKED, one short
- * transaction), publishes each payload to the broker, and marks it published.
- * Publish is at-least-once: a crash between publish and mark re-publishes the
- * same row, and the consumer's inbox absorbs the duplicate.
+ * Transport adapter: outbox rows → the broker. Claims pending rows
+ * (FOR UPDATE SKIP LOCKED, one short transaction), publishes each payload,
+ * marks it published. Publish is at-least-once: a crash between publish and
+ * mark re-publishes the same row, and the consumer's inbox absorbs the
+ * duplicate.
  */
 final class OutboxRelay
 {
     public function __construct(
-        private readonly EntityManagerInterface $entityManager,
+        private readonly UnitOfWorkInterface $unitOfWork,
         private readonly OutboxRepositoryInterface $outbox,
         private readonly SenderInterface $sender,
         #[Autowire(service: 'monolog.logger.integration')]
@@ -32,7 +33,7 @@ final class OutboxRelay
     public function drain(int $limit): int
     {
         try {
-            return $this->entityManager->wrapInTransaction(function () use ($limit): int {
+            return $this->unitOfWork->transactional(function () use ($limit): int {
                 $items = $this->outbox->claimLocked($limit);
 
                 foreach ($items as $item) {

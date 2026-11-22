@@ -46,7 +46,10 @@ services:
     App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface:
         alias: App\IngestionFeature\Infrastructure\Repository\DoctrineOutboxRepository
 
-    App\IngestionFeature\Application\OutboxRelay:
+    App\IngestionFeature\Domain\Repository\UnitOfWorkInterface:
+        alias: App\IngestionFeature\Infrastructure\Persistence\Doctrine\DoctrineUnitOfWork
+
+    App\IngestionFeature\Infrastructure\Messenger\OutboxRelay:
         arguments:
             $sender: '@messenger.transport.ingestion'
             $integrationLogger: '@monolog.logger.integration'
