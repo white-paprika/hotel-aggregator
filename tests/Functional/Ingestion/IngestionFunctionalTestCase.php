@@ -39,7 +39,6 @@ abstract class IngestionFunctionalTestCase extends KernelTestCase
         $schemaManager = $connection->createSchemaManager();
 
         foreach ([
-            'messenger_messages',
             'outbox_messages',
             'poisoned_messages',
             'ingestion_failures',
