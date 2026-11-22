@@ -5,6 +5,7 @@ framework:
         transports:
             ingestion:
                 dsn: 'doctrine://default?queue_name=ingestion&auto_setup=1'
+                serializer: 'App\Shared\Infrastructure\Messenger\PoisonTolerantSerializer'
                 retry_strategy:
                     max_retries: 3
                     delay: 1000

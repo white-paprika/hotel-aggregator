@@ -19,6 +19,11 @@ services:
         arguments:
             $environment: '%kernel.environment%'
 
+    App\Shared\Infrastructure\Messenger\PoisonTolerantSerializer:
+        arguments:
+            $inner: '@messenger.default_serializer'
+            $logger: '@monolog.logger.integration'
+
     App\CatalogFeature\API\Service\HotelCatalogInterface:
         alias: App\CatalogFeature\Application\ApiService\HotelCatalogService
 
