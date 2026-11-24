@@ -8,7 +8,6 @@ use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
 use App\IngestionFeature\Domain\Repository\UnitOfWorkInterface;
 use Psr\Log\LoggerInterface;
-use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\Messenger\Envelope;
 use Symfony\Component\Messenger\Transport\Sender\SenderInterface;
 
@@ -24,9 +23,7 @@ final class OutboxRelay
     public function __construct(
         private readonly UnitOfWorkInterface $unitOfWork,
         private readonly OutboxRepositoryInterface $outbox,
-        #[Autowire(service: 'messenger.transport.ingestion')]
         private readonly SenderInterface $sender,
-        #[Autowire(service: 'monolog.logger.integration')]
         private readonly LoggerInterface $integrationLogger,
     ) {
     }

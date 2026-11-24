@@ -55,6 +55,20 @@ services:
     App\CatalogFeature\Domain\Port\RoomTypeMatcher:
         alias: App\CatalogFeature\Infrastructure\Matcher\DeclaredVocabularyRoomTypeMatcher
 
+    # ---- Services with explicit named-service / collection wiring -------------
+    App\CatalogFeature\Application\MessageHandler\NormalizedHotelEventHandler:
+        arguments:
+            $integrationLogger: '@monolog.logger.integration'
+
+    App\IngestionFeature\Infrastructure\Messenger\OutboxRelay:
+        arguments:
+            $sender: '@messenger.transport.ingestion'
+            $integrationLogger: '@monolog.logger.integration'
+
+    App\IngestionFeature\Application\SupplierCatalogSources:
+        arguments:
+            $sources: !tagged_locator { tag: 'ingestion.catalog_source', index_by: 'key' }
+
     # ---- Ingestion: raw adapter + rate-limit decorator per supplier ----------
     ingestion.source.s1:
         class: App\IngestionFeature\Infrastructure\Adapter\Supplier1JsonlAdapter

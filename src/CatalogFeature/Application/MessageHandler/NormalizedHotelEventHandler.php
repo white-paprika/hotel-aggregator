@@ -9,7 +9,6 @@ use App\CatalogFeature\Application\CanonicalHotelWriter;
 use App\CatalogFeature\Domain\Exception\IngestionDataException;
 use App\CatalogFeature\Domain\Repository\IngestionFailureRepositoryInterface;
 use Psr\Log\LoggerInterface;
-use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 
 /**
@@ -26,7 +25,6 @@ final class NormalizedHotelEventHandler
     public function __construct(
         private readonly CanonicalHotelWriter $writer,
         private readonly IngestionFailureRepositoryInterface $failures,
-        #[Autowire(service: 'monolog.logger.integration')]
         private readonly LoggerInterface $integrationLogger,
     ) {
     }
