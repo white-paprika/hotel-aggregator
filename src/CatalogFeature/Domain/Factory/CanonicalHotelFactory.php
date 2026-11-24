@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace App\CatalogFeature\Domain\Factory;
 
 use App\CatalogFeature\Domain\Entity\CanonicalHotel;
-use App\CatalogFeature\Domain\Exception\IngestionDataException;
+use App\CatalogFeature\Domain\Exception\InvalidCanonicalHotelDataException;
 use App\CatalogFeature\Domain\ValueObject\City;
 use App\CatalogFeature\Domain\ValueObject\GeoPoint;
 use App\CatalogFeature\Domain\ValueObject\HotelId;
@@ -19,7 +19,7 @@ final class CanonicalHotelFactory
     /**
      * @param list<string> $photos
      *
-     * @throws IngestionDataException when the data violates a canonical invariant
+     * @throws InvalidCanonicalHotelDataException when the data violates a canonical invariant
      */
     public function create(
         ?int $id,
@@ -54,7 +54,7 @@ final class CanonicalHotelFactory
                 $updatedAt,
             );
         } catch (\InvalidArgumentException $e) {
-            throw new IngestionDataException($e->getMessage(), 0, $e);
+            throw new InvalidCanonicalHotelDataException($e->getMessage(), 0, $e);
         }
     }
 }

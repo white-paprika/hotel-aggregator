@@ -6,7 +6,7 @@ namespace App\CatalogFeature\Application\MessageHandler;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Application\CanonicalHotelWriter;
-use App\CatalogFeature\Domain\Exception\IngestionDataException;
+use App\CatalogFeature\Domain\Exception\InvalidCanonicalHotelDataException;
 use App\CatalogFeature\Domain\Repository\IngestionFailureRepositoryInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Messenger\Attribute\AsMessageHandler;
@@ -33,7 +33,7 @@ final class NormalizedHotelEventHandler
     {
         try {
             $this->writer->write($event);
-        } catch (IngestionDataException $e) {
+        } catch (InvalidCanonicalHotelDataException $e) {
             // Terminal data failure: the supplier's data violates a canonical
             // invariant, re-processing cannot fix it. Record it durably, signal
             // it, ack it. Recovery is a fresh pull after the supplier fixes the

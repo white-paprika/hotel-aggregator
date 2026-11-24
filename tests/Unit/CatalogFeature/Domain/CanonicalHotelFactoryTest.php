@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Tests\Unit\CatalogFeature\Domain;
 
-use App\CatalogFeature\Domain\Exception\IngestionDataException;
+use App\CatalogFeature\Domain\Exception\InvalidCanonicalHotelDataException;
 use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
 use PHPUnit\Framework\TestCase;
 
@@ -44,7 +44,7 @@ final class CanonicalHotelFactoryTest extends TestCase
     {
         $factory = new CanonicalHotelFactory();
 
-        $this->expectException(IngestionDataException::class);
+        $this->expectException(InvalidCanonicalHotelDataException::class);
 
         $factory->create(
             null,

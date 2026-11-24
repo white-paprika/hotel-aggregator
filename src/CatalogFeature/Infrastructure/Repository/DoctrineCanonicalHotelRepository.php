@@ -16,10 +16,6 @@ use Doctrine\ORM\EntityManagerInterface;
  */
 final class DoctrineCanonicalHotelRepository implements CanonicalHotelRepositoryInterface
 {
-    private const COLUMNS = 'name, city, address, normalized_address, latitude, longitude,
-        star_rating, description, check_in_time, check_out_time, photos,
-        primary_supplier_code, updated_at';
-
     public function __construct(
         private readonly EntityManagerInterface $entityManager,
         private readonly CanonicalHotelDomainMapper $mapper,
@@ -57,17 +53,18 @@ final class DoctrineCanonicalHotelRepository implements CanonicalHotelRepository
 
     public function insert(CanonicalHotel $hotel): int
     {
+        $values = $this->columnValues($hotel);
+        $columns = array_keys($values);
+
         $sql = sprintf(
             'INSERT INTO canonical_hotels (%s) VALUES (%s) RETURNING id',
-            self::COLUMNS,
-            ':name, :city, :address, :normalized_address, :latitude, :longitude,
-             :star_rating, :description, :check_in_time, :check_out_time, :photos,
-             :primary_supplier_code, :updated_at',
+            implode(', ', $columns),
+            self::placeholders($columns),
         );
 
         $id = $this->entityManager->getConnection()->executeQuery(
             $sql,
-            $this->bind($hotel),
+            $values,
             $this->types(),
         )->fetchOne();
 
@@ -76,31 +73,23 @@ final class DoctrineCanonicalHotelRepository implements CanonicalHotelRepository
 
     public function upsertLww(CanonicalHotel $hotel): bool
     {
-        $sql = <<<'SQL'
-INSERT INTO canonical_hotels (id, name, city, address, normalized_address, latitude, longitude,
-                              star_rating, description, check_in_time, check_out_time, photos,
-                              primary_supplier_code, updated_at)
-VALUES (:id, :name, :city, :address, :normalized_address, :latitude, :longitude,
-        :star_rating, :description, :check_in_time, :check_out_time, :photos,
-        :primary_supplier_code, :updated_at)
-ON CONFLICT (id) DO UPDATE SET
-    name = excluded.name,
-    city = excluded.city,
-    address = excluded.address,
-    normalized_address = excluded.normalized_address,
-    latitude = excluded.latitude,
-    longitude = excluded.longitude,
-    star_rating = excluded.star_rating,
-    description = excluded.description,
-    check_in_time = excluded.check_in_time,
-    check_out_time = excluded.check_out_time,
-    photos = excluded.photos,
-    primary_supplier_code = excluded.primary_supplier_code,
-    updated_at = excluded.updated_at
-WHERE canonical_hotels.updated_at < excluded.updated_at
-SQL;
+        $values = $this->columnValues($hotel);
+        $columns = array_keys($values);
 
-        $params = $this->bind($hotel) + ['id' => $hotel->getId()->getValue()];
+        $sql = sprintf(
+            <<<'SQL'
+INSERT INTO canonical_hotels (id, %s)
+VALUES (:id, %s)
+ON CONFLICT (id) DO UPDATE SET
+    %s
+WHERE canonical_hotels.updated_at < excluded.updated_at
+SQL,
+            implode(', ', $columns),
+            self::placeholders($columns),
+            self::setClause($columns),
+        );
+
+        $params = $values + ['id' => $hotel->getId()->getValue()];
         $types = $this->types() + ['id' => Types::BIGINT];
 
         return $this->entityManager->getConnection()
@@ -108,9 +97,13 @@ SQL;
     }
 
     /**
+     * Single source of truth for the column list: column name => bound value.
+     * Both insert and upsert derive their column/placeholder/set lists from
+     * the keys, so the schema order can never drift across statements.
+     *
      * @return array<string, mixed>
      */
-    private function bind(CanonicalHotel $hotel): array
+    private function columnValues(CanonicalHotel $hotel): array
     {
         return [
             'name' => $hotel->getName(),
@@ -127,6 +120,32 @@ SQL;
             'primary_supplier_code' => $hotel->getPrimarySupplierCode(),
             'updated_at' => $hotel->getUpdatedAt(),
         ];
+    }
+
+    /**
+     * Renders `name, city, ...` as `:name, :city, ...` for the VALUES list.
+     *
+     * @param list<string> $columns
+     */
+    private static function placeholders(array $columns): string
+    {
+        return implode(', ', array_map(
+            static fn (string $column): string => ':' . $column,
+            $columns,
+        ));
+    }
+
+    /**
+     * Renders the `ON CONFLICT` update list: `name = excluded.name, city = excluded.city, ...`.
+     *
+     * @param list<string> $columns
+     */
+    private static function setClause(array $columns): string
+    {
+        return implode(', ', array_map(
+            static fn (string $column): string => $column . ' = excluded.' . $column,
+            $columns,
+        ));
     }
 
     /**
