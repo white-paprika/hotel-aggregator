@@ -21,7 +21,10 @@ final class IngestionFailureTest extends IngestionFunctionalTestCase
 
         $handler($event); // must not throw — terminal failure is recorded and acked
 
+        // The structural contract: a terminal failure survives with EXACTLY the
+        // dedupe gate + the failure record — no canonical row, no link mutation.
         self::assertSame(0, $this->countRows('canonical_hotels'));
+        self::assertSame(0, $this->countRows('supplier_hotel_links'));
         self::assertSame(1, $this->countRows('ingestion_inbox'));      // processed exactly once
         self::assertSame(1, $this->countRows('ingestion_failures'));   // durable terminal record
 

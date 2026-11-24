@@ -28,24 +28,29 @@ final class CanonicalHotelWriter
 
     public function write(NormalizedHotelEvent $event): void
     {
-        // 1. Dedupe gate — same transaction as the canonical writes.
+        // Phase 1 — reads + pure construction. NO writes here, so a terminal
+        // data failure (InvalidCanonicalHotelDataException) leaves nothing
+        // half-written by construction — no rollback contract depends on the
+        // order of statements.
+        $link = $this->links->find($event->supplierCode, $event->supplierHotelId);
+        $hotel = $this->toHotel($link?->canonicalHotelId, $event);
+
+        // Phase 2 — writes only. Runs inside the doctrine_transaction
+        // middleware; any failure here is transient/DB and rolls the whole
+        // transaction back (including the dedupe gate), so a retry re-consumes.
         if (!$this->inbox->tryConsume($event->messageId)) {
             return; // already processed: no-op
         }
 
-        // 2. Resolve the golden record (v1: deterministic link lookup).
-        $link = $this->links->find($event->supplierCode, $event->supplierHotelId);
-        $canonicalId = $link?->canonicalHotelId;
-
-        if ($canonicalId !== null) {
+        if ($link?->canonicalHotelId !== null) {
             // Existing golden record → atomic last-write-wins.
-            $this->hotels->upsertLww($this->toHotel($canonicalId, $event));
+            $this->hotels->upsertLww($hotel);
 
             return;
         }
 
-        // 3. Auto-onboard (1:1): new golden record + link (raw written by the pull).
-        $newId = $this->hotels->insert($this->toHotel(null, $event));
+        // Auto-onboard (1:1): new golden record + link (raw written by the pull).
+        $newId = $this->hotels->insert($hotel);
         $this->links->attachCanonical(
             $event->supplierCode,
             $event->supplierHotelId,

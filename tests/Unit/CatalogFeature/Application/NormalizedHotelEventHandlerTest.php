@@ -59,7 +59,18 @@ final class NormalizedHotelEventHandlerTest extends TestCase
             }
         };
 
-        $handler = new NormalizedHotelEventHandler($writer, $failures, new NullLogger());
+        $inbox = new class implements IngestionInboxRepositoryInterface {
+            public int $consumed = 0;
+
+            public function tryConsume(string $messageId): bool
+            {
+                ++$this->consumed;
+
+                return true;
+            }
+        };
+
+        $handler = new NormalizedHotelEventHandler($writer, $inbox, $failures, new NullLogger());
 
         $event = new NormalizedHotelEvent(
             messageId: '01a00000-0000-7000-8000-000000000000',
@@ -85,5 +96,7 @@ final class NormalizedHotelEventHandlerTest extends TestCase
 
         self::assertSame(1, $failures->recorded);
         self::assertStringContainsString('Star rating', $failures->lastReason);
+        // the dedupe gate is written on the terminal path too, so a redelivery no-ops
+        self::assertSame(1, $inbox->consumed);
     }
 }
