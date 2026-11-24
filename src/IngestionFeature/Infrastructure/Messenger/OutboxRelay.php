@@ -24,6 +24,7 @@ final class OutboxRelay
     public function __construct(
         private readonly UnitOfWorkInterface $unitOfWork,
         private readonly OutboxRepositoryInterface $outbox,
+        #[Autowire(service: 'messenger.transport.ingestion')]
         private readonly SenderInterface $sender,
         #[Autowire(service: 'monolog.logger.integration')]
         private readonly LoggerInterface $integrationLogger,

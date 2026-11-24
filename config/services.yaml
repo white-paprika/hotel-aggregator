@@ -49,11 +49,6 @@ services:
     App\IngestionFeature\Domain\Repository\UnitOfWorkInterface:
         alias: App\IngestionFeature\Infrastructure\Persistence\Doctrine\DoctrineUnitOfWork
 
-    App\IngestionFeature\Infrastructure\Messenger\OutboxRelay:
-        arguments:
-            $sender: '@messenger.transport.ingestion'
-            $integrationLogger: '@monolog.logger.integration'
-
     App\CatalogFeature\Domain\Port\HotelMatcher:
         alias: App\CatalogFeature\Infrastructure\Matcher\DeterministicHotelMatcher
 
