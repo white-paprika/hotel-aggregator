@@ -81,17 +81,6 @@ final class NormalizedHotelEventHandler
         // failure to write either rolls both back for the retry.
         $recorded = $this->unitOfWork->transactional(function () use ($event, $result): bool {
             if (!$this->ingestionInboxRepository->tryConsume($event->messageId)) {
-                // The final outcome was already recorded by a previous delivery
-                // (normal redelivery). Tripwire: if a future refactor ever lets a
-                // terminal outcome reach here AFTER the gate was consumed in the
-                // same run, this line makes the silent drop visible in the logs.
-                $this->integrationLogger->info('Terminal outcome already recorded; redelivery no-op', [
-                    'supplier_id' => $event->supplierCode,
-                    'supplier_hotel_id' => $event->supplierHotelId,
-                    'message_id' => $event->messageId,
-                    'outcome' => 'terminal_already_recorded',
-                ]);
-
                 return false;
             }
 
@@ -106,8 +95,8 @@ final class NormalizedHotelEventHandler
             return true;
         });
 
-        // Only a delivery that actually recorded the failure signals it as a
-        // drop — a redelivery already logged its own no-op above.
+        // Logging stays OUTSIDE the transaction: a rollback must never leave a
+        // log line that claims something happened.
         if ($recorded) {
             $this->integrationLogger->error('Invalid supplier data; event dropped', [
                 'supplier_id' => $event->supplierCode,
@@ -115,6 +104,17 @@ final class NormalizedHotelEventHandler
                 'message_id' => $event->messageId,
                 'outcome' => $result->kind->value,
                 'reason' => $result->reason,
+            ]);
+        } else {
+            // The final outcome was already recorded by a previous delivery
+            // (normal redelivery). Tripwire: if a future refactor ever lets a
+            // terminal outcome reach here AFTER the gate was consumed in the
+            // same run, this line makes the silent drop visible in the logs.
+            $this->integrationLogger->info('Terminal outcome already recorded; redelivery no-op', [
+                'supplier_id' => $event->supplierCode,
+                'supplier_hotel_id' => $event->supplierHotelId,
+                'message_id' => $event->messageId,
+                'outcome' => 'terminal_already_recorded',
             ]);
         }
     }
