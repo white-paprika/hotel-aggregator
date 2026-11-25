@@ -50,7 +50,7 @@ final class CanonicalHotelWriter
 
     public function write(NormalizedHotelEvent $event): CanonicalWriteResult
     {
-        $violation = $this->messageIdGate($event) ?? $this->schemaVersionGate($event) ?? $this->supplierIdentityGate($event);
+        $violation = $this->contractViolation($event);
         if ($violation !== null) {
             return CanonicalWriteResult::terminal($violation->kind, $violation->reason);
         }
@@ -108,6 +108,38 @@ final class CanonicalHotelWriter
         }
 
         return new PreparedCanonicalWrite($link, $this->toHotel($link->canonicalHotelId, $event));
+    }
+
+    /**
+     * Runs the event-contract gates in order and returns the first violation.
+     * Adding a check means adding one gate to gates() — the write path itself
+     * never changes shape no matter how many checks exist.
+     */
+    private function contractViolation(NormalizedHotelEvent $event): ?ContractViolation
+    {
+        foreach ($this->gates() as $gate) {
+            $violation = $gate($event);
+            if ($violation !== null) {
+                return $violation;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The ordered event-contract gates. Each returns the violation it finds,
+     * or null to let the next gate run.
+     *
+     * @return list<\Closure(NormalizedHotelEvent): ?ContractViolation>
+     */
+    private function gates(): array
+    {
+        return [
+            $this->messageIdGate(...),
+            $this->schemaVersionGate(...),
+            $this->supplierIdentityGate(...),
+        ];
     }
 
     /**
