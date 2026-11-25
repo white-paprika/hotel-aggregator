@@ -45,8 +45,6 @@ final class CanonicalWriteAtomicityTest extends IngestionFunctionalTestCase
             checkInTime: null,
             checkOutTime: null,
             photos: ["\xC3\x28"],
-            amenities: [],
-            rooms: [],
         );
 
         try {

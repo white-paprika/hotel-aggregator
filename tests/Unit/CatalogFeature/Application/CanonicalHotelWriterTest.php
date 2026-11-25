@@ -176,8 +176,6 @@ final class CanonicalHotelWriterTest extends TestCase
             checkInTime: null,
             checkOutTime: null,
             photos: [],
-            amenities: [],
-            rooms: [],
         );
     }
 }

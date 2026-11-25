@@ -220,8 +220,6 @@ final class NormalizedHotelEventHandlerTest extends TestCase
             checkInTime: null,
             checkOutTime: null,
             photos: [],
-            amenities: [],
-            rooms: [],
         );
     }
 }

@@ -60,7 +60,18 @@ final class NormalizedHotelEventHandler
     private function recordTerminalFailure(NormalizedHotelEvent $event, CanonicalWriteResult $result): void
     {
         if (!$this->ingestionInboxRepository->tryConsume($event->messageId)) {
-            return; // final outcome already recorded for this message
+            // The final outcome was already recorded by a previous delivery
+            // (normal redelivery). Tripwire: if a future refactor ever lets a
+            // terminal outcome reach here AFTER the gate was consumed in the
+            // same run, this line makes the silent drop visible in the logs.
+            $this->integrationLogger->info('Terminal outcome already recorded; redelivery no-op', [
+                'supplier_id' => $event->supplierCode,
+                'supplier_hotel_id' => $event->supplierHotelId,
+                'message_id' => $event->messageId,
+                'outcome' => 'terminal_already_recorded',
+            ]);
+
+            return;
         }
 
         $this->ingestionFailureRepository->record(

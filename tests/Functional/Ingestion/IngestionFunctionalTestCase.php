@@ -121,8 +121,6 @@ SQL);
             checkInTime: null,
             checkOutTime: null,
             photos: [],
-            amenities: [],
-            rooms: [['room_type_name' => 'Standard Double', 'capacity' => 2]],
         );
     }
 
