@@ -38,11 +38,16 @@ final class NormalizedHotelEventHandler
 
         if ($result->isTerminal()) {
             $this->recordTerminalFailure($event, $result);
+
+            return;
         }
+
         // success / duplicate: the writer already committed the final outcome
-        // with the gate (R3) — nothing to do here.
+        // with the gate (R3), so the durable terminal record is obsolete —
+        // resolve any open failure for this hotel in the same transaction.
         // transient failures never reach this branch: they throw and are
         // retried by the transport's retry strategy (not a value we handle)
+        $this->ingestionFailureRepository->markResolved($event->supplierCode, $event->supplierHotelId);
     }
 
     /**
@@ -62,6 +67,7 @@ final class NormalizedHotelEventHandler
             $event->messageId,
             $event->supplierCode,
             $event->supplierHotelId,
+            $result->kind,
             $result->reason ?? '',
         );
 
@@ -69,7 +75,7 @@ final class NormalizedHotelEventHandler
             'supplier_id' => $event->supplierCode,
             'supplier_hotel_id' => $event->supplierHotelId,
             'message_id' => $event->messageId,
-            'outcome' => 'invalid_data',
+            'outcome' => $result->kind->value,
             'reason' => $result->reason,
         ]);
     }

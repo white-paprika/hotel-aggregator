@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\CatalogFeature\Infrastructure\Repository;
 
+use App\CatalogFeature\Domain\Exception\TerminalReason;
 use App\CatalogFeature\Domain\Repository\IngestionFailureRepositoryInterface;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
@@ -26,20 +27,24 @@ final class DoctrineIngestionFailureRepository implements IngestionFailureReposi
         string $messageId,
         string $supplierCode,
         string $supplierHotelId,
+        TerminalReason $kind,
         string $failureReason,
     ): string {
         $id = (string) Uuid::v7();
 
         $this->entityManager->getConnection()->executeStatement(
             <<<'SQL'
-INSERT INTO ingestion_failures (id, message_id, supplier_code, supplier_hotel_id, failure_reason, occurred_at)
-VALUES (:id, :message_id, :supplier_code, :supplier_hotel_id, :failure_reason, :occurred_at)
+INSERT INTO ingestion_failures
+    (id, message_id, supplier_code, supplier_hotel_id, failure_kind, failure_reason, occurred_at)
+VALUES
+    (:id, :message_id, :supplier_code, :supplier_hotel_id, :failure_kind, :failure_reason, :occurred_at)
 SQL,
             [
                 'id' => $id,
                 'message_id' => $messageId,
                 'supplier_code' => $supplierCode,
                 'supplier_hotel_id' => $supplierHotelId,
+                'failure_kind' => $kind->value,
                 'failure_reason' => $failureReason,
                 'occurred_at' => $this->clock->now(),
             ],
@@ -51,5 +56,26 @@ SQL,
         );
 
         return $id;
+    }
+
+    public function markResolved(string $supplierCode, string $supplierHotelId): int
+    {
+        return $this->entityManager->getConnection()->executeStatement(
+            <<<'SQL'
+UPDATE ingestion_failures
+SET resolved_at = :resolved_at
+WHERE supplier_code = :supplier_code
+  AND supplier_hotel_id = :supplier_hotel_id
+  AND resolved_at IS NULL
+SQL,
+            [
+                'resolved_at' => $this->clock->now(),
+                'supplier_code' => $supplierCode,
+                'supplier_hotel_id' => $supplierHotelId,
+            ],
+            [
+                'resolved_at' => Types::DATETIMETZ_IMMUTABLE,
+            ],
+        );
     }
 }

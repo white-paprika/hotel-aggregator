@@ -7,6 +7,7 @@ namespace App\Tests\Unit\CatalogFeature\Application;
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Application\CanonicalHotelWriter;
 use App\CatalogFeature\Application\MessageHandler\NormalizedHotelEventHandler;
+use App\CatalogFeature\Domain\Exception\TerminalReason;
 use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
 use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionFailureRepositoryInterface;
@@ -104,20 +105,30 @@ final class NormalizedHotelEventHandlerTest extends TestCase
     }
 
     /**
-     * @return IngestionFailureRepositoryInterface&object{recorded: int, lastReason: string}
+     * @return IngestionFailureRepositoryInterface&object{recorded: int, lastReason: string, lastKind: ?TerminalReason, resolved: int}
      */
     private function failureRepository(): IngestionFailureRepositoryInterface
     {
         return new class implements IngestionFailureRepositoryInterface {
             public int $recorded = 0;
             public string $lastReason = '';
+            public ?TerminalReason $lastKind = null;
+            public int $resolved = 0;
 
-            public function record(string $messageId, string $supplierCode, string $supplierHotelId, string $failureReason): string
+            public function record(string $messageId, string $supplierCode, string $supplierHotelId, TerminalReason $kind, string $failureReason): string
             {
                 ++$this->recorded;
                 $this->lastReason = $failureReason;
+                $this->lastKind = $kind;
 
                 return 'failure-id';
+            }
+
+            public function markResolved(string $supplierCode, string $supplierHotelId): int
+            {
+                ++$this->resolved;
+
+                return 1;
             }
         };
     }

@@ -11,10 +11,13 @@ use Doctrine\ORM\Mapping as ORM;
  * Durable record of an event that violated a canonical invariant (domain/data
  * failure). Terminal: never retried, never in the Messenger `failed` queue —
  * the queue separation IS the classification (`failed` = transient only).
+ * `failure_kind` is the machine-readable TerminalReason; `resolved_at` marks
+ * the lifecycle transition when a later successful write made it obsolete.
  */
 #[ORM\Entity]
 #[ORM\Table(name: 'ingestion_failures')]
 #[ORM\Index(name: 'idx_ingestion_failures_supplier', columns: ['supplier_code', 'supplier_hotel_id'])]
+#[ORM\Index(name: 'idx_ingestion_failures_unresolved', columns: ['supplier_code', 'supplier_hotel_id'], options: ['where' => 'resolved_at IS NULL'])]
 class IngestionFailure
 {
     #[ORM\Id]
@@ -30,17 +33,24 @@ class IngestionFailure
     #[ORM\Column(name: 'supplier_hotel_id', length: 64)]
     private string $supplierHotelId;
 
+    #[ORM\Column(name: 'failure_kind', length: 32)]
+    private string $failureKind;
+
     #[ORM\Column(name: 'failure_reason', type: Types::TEXT)]
     private string $failureReason;
 
     #[ORM\Column(name: 'occurred_at', type: Types::DATETIMETZ_IMMUTABLE)]
     private \DateTimeInterface $occurredAt;
 
+    #[ORM\Column(name: 'resolved_at', type: Types::DATETIMETZ_IMMUTABLE, nullable: true)]
+    private ?\DateTimeInterface $resolvedAt = null;
+
     public function __construct(
         string $id,
         string $messageId,
         string $supplierCode,
         string $supplierHotelId,
+        string $failureKind,
         string $failureReason,
         \DateTimeInterface $occurredAt,
     ) {
@@ -48,6 +58,7 @@ class IngestionFailure
         $this->messageId = $messageId;
         $this->supplierCode = $supplierCode;
         $this->supplierHotelId = $supplierHotelId;
+        $this->failureKind = $failureKind;
         $this->failureReason = $failureReason;
         $this->occurredAt = $occurredAt;
     }
@@ -72,6 +83,11 @@ class IngestionFailure
         return $this->supplierHotelId;
     }
 
+    public function getFailureKind(): string
+    {
+        return $this->failureKind;
+    }
+
     public function getFailureReason(): string
     {
         return $this->failureReason;
@@ -80,5 +96,10 @@ class IngestionFailure
     public function getOccurredAt(): \DateTimeInterface
     {
         return $this->occurredAt;
+    }
+
+    public function getResolvedAt(): ?\DateTimeInterface
+    {
+        return $this->resolvedAt;
     }
 }

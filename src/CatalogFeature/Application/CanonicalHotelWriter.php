@@ -6,6 +6,9 @@ namespace App\CatalogFeature\Application;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Domain\Entity\CanonicalHotel;
+use App\CatalogFeature\Domain\Exception\InvalidCanonicalHotelDataException;
+use App\CatalogFeature\Domain\Exception\TerminalReason;
+use App\CatalogFeature\Domain\Exception\UnknownRoomTypeException;
 use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
 use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
@@ -51,7 +54,7 @@ final class CanonicalHotelWriter
             $link = $this->supplierHotelLinkRepository->findForUpdate($event->supplierCode, $event->supplierHotelId);
             $hotel = $this->toHotel($link?->canonicalHotelId, $event);
         } catch (\DomainException $e) {
-            return CanonicalWriteResult::terminal($e->getMessage());
+            return CanonicalWriteResult::terminal($this->kindFor($e), $e->getMessage());
         }
 
         // R2/R3 — the atomic write unit begins here.
@@ -102,6 +105,15 @@ final class CanonicalHotelWriter
             $event->supplierCode,
             $event->updatedAt,
         );
+    }
+
+    private function kindFor(\DomainException $e): TerminalReason
+    {
+        if ($e instanceof UnknownRoomTypeException) {
+            return TerminalReason::UnknownRoomType;
+        }
+
+        return TerminalReason::InvalidData; // InvalidCanonicalHotelDataException and any future domain failure
     }
 
     private function normalizeAddress(?string $address): ?string
