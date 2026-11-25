@@ -46,25 +46,9 @@ final class CanonicalHotelWriter
 
     public function write(NormalizedHotelEvent $event): CanonicalWriteResult
     {
-        // Event contract gate: an event whose schema we don't understand must
-        // never reach the write path.
-        if ($event->schemaVersion !== NormalizedHotelEvent::SCHEMA_VERSION) {
-            return CanonicalWriteResult::terminal(TerminalReason::UnsupportedSchema, sprintf(
-                'Unsupported event schema version %d (expected %d).',
-                $event->schemaVersion,
-                NormalizedHotelEvent::SCHEMA_VERSION,
-            ));
-        }
-
-        // The link table constrains supplier_code (8) and supplier_hotel_id
-        // (64). Without this check, oversized keys would fail as "value too
-        // long" DB errors and retry forever in the failed queue; classified
-        // here they are plain terminal data failures with a reason.
-        if (mb_strlen($event->supplierCode) > 8 || mb_strlen($event->supplierHotelId) > 64) {
-            return CanonicalWriteResult::terminal(TerminalReason::InvalidData, sprintf(
-                'Supplier identity exceeds column bounds (code "%s" > 8 or hotel id > 64 chars).',
-                $event->supplierCode,
-            ));
+        $contractViolation = $this->schemaVersionGate($event) ?? $this->supplierIdentityGate($event);
+        if ($contractViolation !== null) {
+            return $contractViolation;
         }
 
         // Construct before you mutate: everything up to the first write can
@@ -113,6 +97,41 @@ final class CanonicalHotelWriter
         }
 
         return CanonicalWriteResult::succeeded();
+    }
+
+    /**
+     * Event contract gate: an event whose schema we don't understand must
+     * never reach the write path.
+     */
+    private function schemaVersionGate(NormalizedHotelEvent $event): ?CanonicalWriteResult
+    {
+        if ($event->schemaVersion !== NormalizedHotelEvent::SCHEMA_VERSION) {
+            return CanonicalWriteResult::terminal(TerminalReason::UnsupportedSchema, sprintf(
+                'Unsupported event schema version %d (expected %d).',
+                $event->schemaVersion,
+                NormalizedHotelEvent::SCHEMA_VERSION,
+            ));
+        }
+
+        return null;
+    }
+
+    /**
+     * The link table constrains supplier_code (8) and supplier_hotel_id (64).
+     * Without this check, oversized keys would fail as "value too long" DB
+     * errors and retry forever in the failed queue; classified here they are
+     * plain terminal data failures with a reason.
+     */
+    private function supplierIdentityGate(NormalizedHotelEvent $event): ?CanonicalWriteResult
+    {
+        if (mb_strlen($event->supplierCode) > 8 || mb_strlen($event->supplierHotelId) > 64) {
+            return CanonicalWriteResult::terminal(TerminalReason::InvalidData, sprintf(
+                'Supplier identity exceeds column bounds (code "%s" > 8 or hotel id > 64 chars).',
+                $event->supplierCode,
+            ));
+        }
+
+        return null;
     }
 
     /**
