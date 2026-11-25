@@ -6,6 +6,7 @@ namespace App\CatalogFeature\Application;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Domain\Entity\CanonicalHotel;
+use App\CatalogFeature\Domain\Exception\TerminalIngestionFailureInterface;
 use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
 use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
@@ -17,9 +18,9 @@ use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
  * discipline"):
  *
  *  R1 transform before you mutate — the golden record is fully constructed
- *     and validated before the first write; a terminal data failure
- *     (InvalidCanonicalHotelDataException) leaves nothing half-written
- *     by construction.
+ *     and validated before the first write; a terminal data failure is
+ *     returned as CanonicalWriteResult::terminal() before anything is written,
+ *     so nothing is left half-written by construction.
  *  R2 one transaction = one atomic write unit — only the writes run inside
  *     the doctrine_transaction middleware; anything thrown here is transient
  *     and rolls the whole unit back (gate included), so a retry re-consumes.
@@ -27,8 +28,9 @@ use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
  *     commits gate + writes; the terminal path commits gate + failure record
  *     (see NormalizedHotelEventHandler); a transient failure rolls the gate
  *     back with everything else.
- *  R4 classify before catching — terminal InvalidCanonicalHotelDataException
- *     vs transient: the class thrown decides the fate (ack + record vs retry).
+ *  R4 classify the outcome — terminal outcomes are returned as values here;
+ *     transient failures still throw. The handler records the terminal value
+ *     and lets everything else propagate to the retry strategy.
  */
 final class CanonicalHotelWriter
 {
@@ -40,15 +42,22 @@ final class CanonicalHotelWriter
     ) {
     }
 
-    public function write(NormalizedHotelEvent $event): void
+    public function write(NormalizedHotelEvent $event): CanonicalWriteResult
     {
-        // R1 — reads + pure construction, no writes (validation-first).
-        $link = $this->supplierHotelLinkRepository->find($event->supplierCode, $event->supplierHotelId);
-        $hotel = $this->toHotel($link?->canonicalHotelId, $event);
+        // R1 — transform before you mutate: terminal outcomes are produced
+        // here, before any write, as values. After this block, only transient
+        // failures can throw — the result type makes the pre-write rule
+        // structural (the terminal/transient boundary is the try/catch shape).
+        try {
+            $link = $this->supplierHotelLinkRepository->find($event->supplierCode, $event->supplierHotelId);
+            $hotel = $this->toHotel($link?->canonicalHotelId, $event);
+        } catch (TerminalIngestionFailureInterface $e) {
+            return CanonicalWriteResult::terminal($e->getMessage());
+        }
 
         // R2/R3 — the atomic write unit begins here.
         if (!$this->ingestionInboxRepository->tryConsume($event->messageId)) {
-            return; // already processed: no-op
+            return CanonicalWriteResult::succeeded(); // already processed: idempotent success
         }
 
         if ($link?->hasCanonical()) {
@@ -56,6 +65,8 @@ final class CanonicalHotelWriter
         } else {
             $this->onboard($link?->rawPayload ?? [], $hotel, $event);
         }
+
+        return CanonicalWriteResult::succeeded();
     }
 
     /**
