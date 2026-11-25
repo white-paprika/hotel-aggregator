@@ -7,6 +7,7 @@ namespace App\CatalogFeature\Application;
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Domain\Entity\CanonicalHotel;
 use App\CatalogFeature\Domain\Exception\InvalidCanonicalHotelDataException;
+use App\CatalogFeature\Domain\Exception\MissingSupplierLinkException;
 use App\CatalogFeature\Domain\Exception\TerminalReason;
 use App\CatalogFeature\Domain\Exception\UnknownRoomTypeException;
 use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
@@ -52,33 +53,11 @@ final class CanonicalHotelWriter
         }
 
         // Construct before you mutate: everything up to the first write can
-        // only produce a terminal RESULT. From the gate onwards, only
-        // infrastructural failures can throw — the try/catch shape is the
-        // boundary between "data problem" and "system problem".
+        // only produce a terminal RESULT. prepare() is the boundary — it
+        // throws \DomainException for terminal conditions, and from the gate
+        // onwards only infrastructural failures can throw.
         try {
-            // The link read takes a row lock. Without it, two concurrent
-            // deliveries for the same supplier hotel (different message ids,
-            // e.g. two pull runs consumed by different workers) could both
-            // read canonical_hotel_id = NULL and each onboard its own golden
-            // record. The lock serializes them: the second worker blocks here,
-            // then sees the committed canonical id and merges via LWW instead
-            // of duplicating.
-            $link = $this->supplierHotelLinkRepository->findForUpdate($event->supplierCode, $event->supplierHotelId);
-
-            // The pull always writes this link (with the raw snapshot) in the
-            // same transaction as the event. A missing link means the event
-            // arrived without a preceding pull — treat it as terminal rather
-            // than creating a link with an empty raw snapshot, which would
-            // silently lose provenance.
-            if ($link === null) {
-                return CanonicalWriteResult::terminal(TerminalReason::MissingLink, sprintf(
-                    'No supplier link for %s/%s — event without a preceding pull.',
-                    $event->supplierCode,
-                    $event->supplierHotelId,
-                ));
-            }
-
-            $hotel = $this->toHotel($link->canonicalHotelId, $event);
+            $prepared = $this->prepare($event);
         } catch (\DomainException $e) {
             return CanonicalWriteResult::terminal($this->kindFor($e), $e->getMessage());
         }
@@ -90,13 +69,40 @@ final class CanonicalHotelWriter
             return CanonicalWriteResult::succeeded();
         }
 
-        if ($link->hasCanonical()) {
-            $this->canonicalHotelRepository->upsertLww($hotel); // already linked: LWW apply
+        if ($prepared->link->hasCanonical()) {
+            $this->canonicalHotelRepository->upsertLww($prepared->hotel); // already linked: LWW apply
         } else {
-            $this->onboard($link->rawPayload, $hotel, $event);
+            $this->onboard($prepared->link->rawPayload, $prepared->hotel, $event);
         }
 
         return CanonicalWriteResult::succeeded();
+    }
+
+    /**
+     * Construct-before-mutate step: read the locked link row and build the
+     * validated golden record. Returns the pair ready to write, or throws
+     * \DomainException for terminal conditions (missing link, invalid data) —
+     * the caller converts that into a terminal result.
+     *
+     * The link read takes a row lock. Without it, two concurrent deliveries
+     * for the same supplier hotel (different message ids, e.g. two pull runs
+     * consumed by different workers) could both read canonical_hotel_id = NULL
+     * and each onboard its own golden record. The lock serializes them: the
+     * second worker blocks here, then sees the committed canonical id and
+     * merges via LWW instead of duplicating.
+     *
+     * @throws MissingSupplierLinkException when the event arrived without a
+     *                                      preceding pull (no link row, no raw snapshot)
+     */
+    private function prepare(NormalizedHotelEvent $event): PreparedCanonicalWrite
+    {
+        $link = $this->supplierHotelLinkRepository->findForUpdate($event->supplierCode, $event->supplierHotelId);
+
+        if ($link === null) {
+            throw new MissingSupplierLinkException($event->supplierCode, $event->supplierHotelId);
+        }
+
+        return new PreparedCanonicalWrite($link, $this->toHotel($link->canonicalHotelId, $event));
     }
 
     /**
@@ -174,6 +180,10 @@ final class CanonicalHotelWriter
     {
         if ($e instanceof UnknownRoomTypeException) {
             return TerminalReason::UnknownRoomType;
+        }
+
+        if ($e instanceof MissingSupplierLinkException) {
+            return TerminalReason::MissingLink;
         }
 
         return TerminalReason::InvalidData; // InvalidCanonicalHotelDataException and any future domain failure
