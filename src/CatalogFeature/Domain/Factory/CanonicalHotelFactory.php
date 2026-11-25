@@ -38,6 +38,25 @@ final class CanonicalHotelFactory
         \DateTimeImmutable $updatedAt,
     ): CanonicalHotel {
         try {
+            // Schema-bound guards (A2): the canonical_hotels columns are the only
+            // length validators unless the factory is — an overlong value must be
+            // a terminal data failure, never a 'value too long' DB error that
+            // retries forever.
+            if (mb_strlen($name) > 255) {
+                throw new \InvalidArgumentException(sprintf('Hotel name exceeds 255 characters (%d).', mb_strlen($name)));
+            }
+            if ($address !== null && mb_strlen($address) > 255) {
+                throw new \InvalidArgumentException('Hotel address exceeds 255 characters.');
+            }
+            foreach (['check_in' => $checkInTime, 'check_out' => $checkOutTime] as $label => $time) {
+                if ($time !== null && preg_match('/^\d{2}:\d{2}$/', $time) !== 1) {
+                    throw new \InvalidArgumentException(sprintf('Invalid %s time "%s"; expected HH:MM.', $label, $time));
+                }
+            }
+            if (mb_strlen($primarySupplierCode) > 8) {
+                throw new \InvalidArgumentException(sprintf('Supplier code "%s" exceeds 8 characters.', $primarySupplierCode));
+            }
+
             return new CanonicalHotel(
                 new HotelId($id),
                 $name,

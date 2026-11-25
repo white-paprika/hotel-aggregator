@@ -12,6 +12,10 @@ use Symfony\Component\Messenger\MessageBusInterface;
  * any write fails mid-handler, the inbox row and the canonical rows roll back
  * together. (Found during the RabbitMQ cleanup: the middleware was never wired
  * into the bus, so every raw-SQL statement used to auto-commit individually.)
+ *
+ * The failure trigger is a genuine DB-level error (invalid UTF-8 inside the
+ * photos JSONB) — a transient failure that validation cannot classify — so the
+ * handler throws, the middleware rolls back, and the transport would retry.
  */
 final class CanonicalWriteAtomicityTest extends IngestionFunctionalTestCase
 {
@@ -20,13 +24,16 @@ final class CanonicalWriteAtomicityTest extends IngestionFunctionalTestCase
         /** @var MessageBusInterface $bus */
         $bus = static::getContainer()->get(MessageBusInterface::class);
 
-        // supplier_hotel_id exceeds VARCHAR(64): the link upsert in the onboard
-        // branch fails AFTER the inbox insert and the canonical insert.
+        // the pull writes the link first (D2: the writer requires it)
+        $this->seedLink('S1-H-ATOMIC');
+
+        // invalid UTF-8 inside photos: the canonical INSERT fails AFTER the
+        // inbox gate insert, so both must roll back together.
         $event = new NormalizedHotelEvent(
             messageId: '01a10000-0000-7000-8000-000000000000',
             schemaVersion: NormalizedHotelEvent::SCHEMA_VERSION,
             supplierCode: 's1',
-            supplierHotelId: str_repeat('x', 100),
+            supplierHotelId: 'S1-H-ATOMIC',
             updatedAt: new \DateTimeImmutable('2026-01-01T00:10:03Z'),
             name: 'Test Hotel',
             city: 'Moscow',
@@ -37,22 +44,23 @@ final class CanonicalWriteAtomicityTest extends IngestionFunctionalTestCase
             description: null,
             checkInTime: null,
             checkOutTime: null,
-            photos: [],
+            photos: ["\xC3\x28"],
             amenities: [],
             rooms: [],
         );
 
         try {
             $bus->dispatch($event);
-            self::fail('Expected the link write to fail');
+            self::fail('Expected the canonical write to fail');
         } catch (\Throwable) {
             // the handler failed mid-transaction
         }
 
         // All partial writes were rolled back — none survived the failure.
+        // (the seeded link row was committed before the handler transaction)
         self::assertSame(0, $this->countRows('ingestion_inbox'));
         self::assertSame(0, $this->countRows('canonical_hotels'));
-        self::assertSame(0, $this->countRows('supplier_hotel_links'));
+        self::assertSame(1, $this->countRows('supplier_hotel_links'));
         self::assertSame(0, $this->countRows('ingestion_failures'));
     }
 }

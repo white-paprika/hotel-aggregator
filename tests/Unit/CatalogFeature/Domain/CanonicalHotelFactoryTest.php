@@ -63,4 +63,100 @@ final class CanonicalHotelFactoryTest extends TestCase
             new \DateTimeImmutable('2026-01-01T00:10:03Z'),
         );
     }
+
+    /**
+     * A2: values beyond the column bounds must be terminal data failures with a
+     * readable reason — never a "value too long" DB error that retries forever.
+     */
+    public function testRejectsOverlongNameAsDataException(): void
+    {
+        $this->expectException(InvalidCanonicalHotelDataException::class);
+        $this->expectExceptionMessage('Hotel name exceeds 255 characters');
+
+        (new CanonicalHotelFactory())->create(
+            null,
+            str_repeat('x', 256),
+            'Moscow',
+            null,
+            null,
+            '55.7',
+            '37.6',
+            4,
+            null,
+            null,
+            null,
+            [],
+            's1',
+            new \DateTimeImmutable('2026-01-01T00:10:03Z'),
+        );
+    }
+
+    public function testRejectsEmptyCityAsDataException(): void
+    {
+        $this->expectException(InvalidCanonicalHotelDataException::class);
+        $this->expectExceptionMessage('City must not be empty');
+
+        (new CanonicalHotelFactory())->create(
+            null,
+            'Hotel',
+            '   ',
+            null,
+            null,
+            '55.7',
+            '37.6',
+            4,
+            null,
+            null,
+            null,
+            [],
+            's1',
+            new \DateTimeImmutable('2026-01-01T00:10:03Z'),
+        );
+    }
+
+    public function testRejectsMalformedCoordinatesAsDataException(): void
+    {
+        $this->expectException(InvalidCanonicalHotelDataException::class);
+        $this->expectExceptionMessage('must be a decimal string');
+
+        (new CanonicalHotelFactory())->create(
+            null,
+            'Hotel',
+            'Moscow',
+            null,
+            null,
+            '55,7', // comma, not a dot
+            '37.6',
+            4,
+            null,
+            null,
+            null,
+            [],
+            's1',
+            new \DateTimeImmutable('2026-01-01T00:10:03Z'),
+        );
+    }
+
+    public function testRejectsMalformedCheckInTimeAsDataException(): void
+    {
+        $this->expectException(InvalidCanonicalHotelDataException::class);
+        $this->expectExceptionMessage('expected HH:MM');
+
+        (new CanonicalHotelFactory())->create(
+            null,
+            'Hotel',
+            'Moscow',
+            null,
+            null,
+            '55.7',
+            '37.6',
+            4,
+            null,
+            '9:00', // single-digit hour
+            null,
+            [],
+            's1',
+            new \DateTimeImmutable('2026-01-01T00:10:03Z'),
+        );
+    }
 }

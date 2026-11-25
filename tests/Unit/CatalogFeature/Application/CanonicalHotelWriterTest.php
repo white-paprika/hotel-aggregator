@@ -6,6 +6,7 @@ namespace App\Tests\Unit\CatalogFeature\Application;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Application\CanonicalHotelWriter;
+use App\CatalogFeature\Domain\Exception\TerminalReason;
 use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
@@ -19,11 +20,12 @@ final class CanonicalHotelWriterTest extends TestCase
     {
         $hotels = new InMemoryHotelRepository();
         $inbox = $this->inbox(claim: true);
-        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->emptyLinks(), new CanonicalHotelFactory());
+        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->unlinkedRow(), new CanonicalHotelFactory());
 
         $result = $writer->write($this->event(starRating: 99));
 
         self::assertTrue($result->isTerminal());
+        self::assertSame(TerminalReason::InvalidData, $result->kind);
         self::assertStringContainsString('Star rating', $result->reason ?? '');
         // R1: the terminal outcome is produced pre-write — nothing was written
         self::assertSame(0, $inbox->consumed);
@@ -34,7 +36,7 @@ final class CanonicalHotelWriterTest extends TestCase
     {
         $hotels = new InMemoryHotelRepository();
         $inbox = $this->inbox(claim: true);
-        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->emptyLinks(), new CanonicalHotelFactory());
+        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->unlinkedRow(), new CanonicalHotelFactory());
 
         $result = $writer->write($this->event(starRating: 5));
 
@@ -48,13 +50,54 @@ final class CanonicalHotelWriterTest extends TestCase
     {
         $hotels = new InMemoryHotelRepository();
         $inbox = $this->inbox(claim: false); // gate already consumed
-        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->emptyLinks(), new CanonicalHotelFactory());
+        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->unlinkedRow(), new CanonicalHotelFactory());
 
         $result = $writer->write($this->event(starRating: 5));
 
         self::assertFalse($result->isTerminal());
         self::assertSame(1, $inbox->consumed);
         self::assertNull($hotels->find(1));
+    }
+
+    public function testMissingLinkIsTerminalNotSilentlyOnboarded(): void
+    {
+        $hotels = new InMemoryHotelRepository();
+        $inbox = $this->inbox(claim: true);
+        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->emptyLinks(), new CanonicalHotelFactory());
+
+        $result = $writer->write($this->event(starRating: 5));
+
+        self::assertTrue($result->isTerminal());
+        self::assertSame(TerminalReason::MissingLink, $result->kind);
+        self::assertSame(0, $inbox->consumed);
+        self::assertNull($hotels->find(1));
+    }
+
+    public function testUnsupportedSchemaVersionIsTerminalWithoutWrites(): void
+    {
+        $hotels = new InMemoryHotelRepository();
+        $inbox = $this->inbox(claim: true);
+        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->emptyLinks(), new CanonicalHotelFactory());
+
+        $result = $writer->write($this->event(starRating: 5, schemaVersion: 99));
+
+        self::assertTrue($result->isTerminal());
+        self::assertSame(TerminalReason::UnsupportedSchema, $result->kind);
+        self::assertStringContainsString('schema version', $result->reason ?? '');
+        self::assertSame(0, $inbox->consumed);
+    }
+
+    public function testOverlongSupplierIdentityIsTerminalWithoutWrites(): void
+    {
+        $hotels = new InMemoryHotelRepository();
+        $inbox = $this->inbox(claim: true);
+        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->emptyLinks(), new CanonicalHotelFactory());
+
+        $result = $writer->write($this->event(starRating: 5, supplierHotelId: str_repeat('x', 100)));
+
+        self::assertTrue($result->isTerminal());
+        self::assertSame(TerminalReason::InvalidData, $result->kind);
+        self::assertSame(0, $inbox->consumed);
     }
 
     /**
@@ -80,15 +123,29 @@ final class CanonicalHotelWriterTest extends TestCase
 
     private function emptyLinks(): SupplierHotelLinkRepositoryInterface
     {
-        return new class implements SupplierHotelLinkRepositoryInterface {
+        return $this->links(null);
+    }
+
+    private function unlinkedRow(): SupplierHotelLinkRepositoryInterface
+    {
+        return $this->links(new SupplierHotelLinkState(null, ['name' => 'raw'], 'auto', '1.00', false));
+    }
+
+    private function links(?SupplierHotelLinkState $state): SupplierHotelLinkRepositoryInterface
+    {
+        return new class($state) implements SupplierHotelLinkRepositoryInterface {
+            public function __construct(private readonly ?SupplierHotelLinkState $state)
+            {
+            }
+
             public function find(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
             {
-                return null;
+                return $this->state;
             }
 
             public function findForUpdate(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
             {
-                return null;
+                return $this->state;
             }
 
             public function upsertRaw(string $supplierCode, string $supplierHotelId, array $rawPayload): void
@@ -101,13 +158,13 @@ final class CanonicalHotelWriterTest extends TestCase
         };
     }
 
-    private function event(int $starRating): NormalizedHotelEvent
+    private function event(int $starRating, int $schemaVersion = NormalizedHotelEvent::SCHEMA_VERSION, string $supplierHotelId = 'S1-H-000042'): NormalizedHotelEvent
     {
         return new NormalizedHotelEvent(
             messageId: '01a00000-0000-7000-8000-000000000000',
-            schemaVersion: NormalizedHotelEvent::SCHEMA_VERSION,
+            schemaVersion: $schemaVersion,
             supplierCode: 's1',
-            supplierHotelId: 'S1-H-000042',
+            supplierHotelId: $supplierHotelId,
             updatedAt: new \DateTimeImmutable('2026-01-01T00:10:03Z'),
             name: 'Hotel',
             city: 'Moscow',

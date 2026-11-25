@@ -78,13 +78,4 @@ final class IngestionFailureTest extends IngestionFunctionalTestCase
 
         return $handler;
     }
-
-    private function seedLink(string $supplierHotelId): void
-    {
-        $this->entityManager->getConnection()->executeStatement(<<<'SQL'
-INSERT INTO supplier_hotel_links (supplier_code, supplier_hotel_id, canonical_hotel_id,
-                                  match_method, confidence_score, is_locked, raw_payload, linked_at)
-VALUES ('s1', :id, NULL, 'auto', '1.00', false, '{}'::jsonb, now())
-SQL, ['id' => $supplierHotelId]);
-    }
 }

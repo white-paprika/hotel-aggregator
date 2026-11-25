@@ -46,13 +46,46 @@ final class CanonicalHotelWriter
 
     public function write(NormalizedHotelEvent $event): CanonicalWriteResult
     {
+        // B2 — event contract gate: an event we don't understand must never
+        // reach the write path.
+        if ($event->schemaVersion !== NormalizedHotelEvent::SCHEMA_VERSION) {
+            return CanonicalWriteResult::terminal(TerminalReason::UnsupportedSchema, sprintf(
+                'Unsupported event schema version %d (expected %d).',
+                $event->schemaVersion,
+                NormalizedHotelEvent::SCHEMA_VERSION,
+            ));
+        }
+
+        // A2 — link identity bounds (column limits): oversized keys would fail
+        // as "value too long" DB errors and retry forever in `failed`;
+        // classify them here as terminal data failures.
+        if (mb_strlen($event->supplierCode) > 8 || mb_strlen($event->supplierHotelId) > 64) {
+            return CanonicalWriteResult::terminal(TerminalReason::InvalidData, sprintf(
+                'Supplier identity exceeds column bounds (code "%s" > 8 or hotel id > 64 chars).',
+                $event->supplierCode,
+            ));
+        }
+
         // R1 — transform before you mutate: terminal outcomes are produced
         // here, before any write, as values. After this block, only transient
         // failures can throw — the result type makes the pre-write rule
         // structural (the terminal/transient boundary is the try/catch shape).
         try {
             $link = $this->supplierHotelLinkRepository->findForUpdate($event->supplierCode, $event->supplierHotelId);
-            $hotel = $this->toHotel($link?->canonicalHotelId, $event);
+
+            // D2 — the pull always writes the link (with the raw snapshot) in
+            // the same transaction as the event; an event without one is a
+            // pipeline anomaly. Strict: terminal, never a link with an empty
+            // raw_payload (silent provenance loss).
+            if ($link === null) {
+                return CanonicalWriteResult::terminal(TerminalReason::MissingLink, sprintf(
+                    'No supplier link for %s/%s — event without a preceding pull.',
+                    $event->supplierCode,
+                    $event->supplierHotelId,
+                ));
+            }
+
+            $hotel = $this->toHotel($link->canonicalHotelId, $event);
         } catch (\DomainException $e) {
             return CanonicalWriteResult::terminal($this->kindFor($e), $e->getMessage());
         }
@@ -62,10 +95,10 @@ final class CanonicalHotelWriter
             return CanonicalWriteResult::succeeded(); // already processed: idempotent success
         }
 
-        if ($link?->hasCanonical()) {
+        if ($link->hasCanonical()) {
             $this->canonicalHotelRepository->upsertLww($hotel); // already linked: LWW apply
         } else {
-            $this->onboard($link?->rawPayload ?? [], $hotel, $event);
+            $this->onboard($link->rawPayload, $hotel, $event);
         }
 
         return CanonicalWriteResult::succeeded();

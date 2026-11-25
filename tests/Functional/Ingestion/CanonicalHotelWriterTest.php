@@ -11,6 +11,7 @@ final class CanonicalHotelWriterTest extends IngestionFunctionalTestCase
     public function testWriteIsIdempotent(): void
     {
         $writer = static::getContainer()->get(CanonicalHotelWriter::class);
+        $this->seedLink('S1-H-000042');
         $event = $this->event('S1-H-000042', '2026-01-01T00:10:03Z');
 
         $writer->write($event);
@@ -34,6 +35,7 @@ final class CanonicalHotelWriterTest extends IngestionFunctionalTestCase
     public function testStaleEventDoesNotClobberNewerSnapshot(): void
     {
         $writer = static::getContainer()->get(CanonicalHotelWriter::class);
+        $this->seedLink('S1-H-000043');
 
         $newer = $this->event('S1-H-000043', '2026-01-01T00:11:00Z', name: 'Fresh Name');
         $stale = $this->event('S1-H-000043', '2026-01-01T00:10:00Z', name: 'Old Name');

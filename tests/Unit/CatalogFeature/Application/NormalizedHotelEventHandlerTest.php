@@ -26,11 +26,12 @@ final class NormalizedHotelEventHandlerTest extends TestCase
     {
         $failures = $this->failureRepository();
         $inbox = $this->inbox(claim: true);
-        $handler = $this->handler($inbox, $failures, $this->emptyLinks());
+        $handler = $this->handler($inbox, $failures, $this->unlinkedRow());
 
         $handler($this->invalidEvent()); // must not throw — terminal failure is recorded and acked
 
         self::assertSame(1, $failures->recorded);
+        self::assertSame(TerminalReason::InvalidData, $failures->lastKind);
         self::assertStringContainsString('Star rating', $failures->lastReason);
         // the dedupe gate is written on the terminal path too, so a redelivery no-ops
         self::assertSame(1, $inbox->consumed);
@@ -42,7 +43,7 @@ final class NormalizedHotelEventHandlerTest extends TestCase
         // the gate was already claimed by a previous delivery that committed
         // gate + failure record (or by an ack loss + redelivery)
         $inbox = $this->inbox(claim: false);
-        $handler = $this->handler($inbox, $failures, $this->emptyLinks());
+        $handler = $this->handler($inbox, $failures, $this->unlinkedRow());
 
         $handler($this->invalidEvent()); // must not throw, must not re-record
 
@@ -156,15 +157,29 @@ final class NormalizedHotelEventHandlerTest extends TestCase
 
     private function emptyLinks(): SupplierHotelLinkRepositoryInterface
     {
-        return new class implements SupplierHotelLinkRepositoryInterface {
+        return $this->links(null);
+    }
+
+    private function unlinkedRow(): SupplierHotelLinkRepositoryInterface
+    {
+        return $this->links(new SupplierHotelLinkState(null, ['name' => 'raw'], 'auto', '1.00', false));
+    }
+
+    private function links(?SupplierHotelLinkState $state): SupplierHotelLinkRepositoryInterface
+    {
+        return new class($state) implements SupplierHotelLinkRepositoryInterface {
+            public function __construct(private readonly ?SupplierHotelLinkState $state)
+            {
+            }
+
             public function find(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
             {
-                return null;
+                return $this->state;
             }
 
             public function findForUpdate(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
             {
-                return null;
+                return $this->state;
             }
 
             public function upsertRaw(string $supplierCode, string $supplierHotelId, array $rawPayload): void

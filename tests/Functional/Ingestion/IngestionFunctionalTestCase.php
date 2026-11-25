@@ -132,4 +132,18 @@ SQL);
             ->executeQuery(sprintf('SELECT COUNT(*) FROM %s', $table))
             ->fetchOne();
     }
+
+    /**
+     * The pull always writes the link row (raw snapshot) before the event is
+     * consumed; the writer treats a missing link as terminal (D2), so tests
+     * that exercise the write path seed one first.
+     */
+    protected function seedLink(string $supplierHotelId, string $supplierCode = 's1'): void
+    {
+        $this->entityManager->getConnection()->executeStatement(<<<'SQL'
+INSERT INTO supplier_hotel_links (supplier_code, supplier_hotel_id, canonical_hotel_id,
+                                  match_method, confidence_score, is_locked, raw_payload, linked_at)
+VALUES (:code, :id, NULL, 'auto', '1.00', false, '{}'::jsonb, now())
+SQL, ['code' => $supplierCode, 'id' => $supplierHotelId]);
+    }
 }
