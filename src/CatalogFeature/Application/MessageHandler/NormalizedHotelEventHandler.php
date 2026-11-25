@@ -53,6 +53,12 @@ final class NormalizedHotelEventHandler
         $this->counter->increment($this->metricFor($result));
     }
 
+    /**
+     * The outcome distribution PER DELIVERY, not per unique event: a redelivery
+     * of a terminal outcome re-validates to Terminal and counts again here
+     * (the durable record itself is gate-deduped). Duplicate counts exactly the
+     * deliveries that found the gate already consumed.
+     */
     private function metricFor(CanonicalWriteResult $result): string
     {
         return match ($result->outcome) {
@@ -73,7 +79,7 @@ final class NormalizedHotelEventHandler
         // The gate + failure record are one atomic pair: a redelivery after a
         // committed terminal outcome claims the gate falsely and no-ops, and a
         // failure to write either rolls both back for the retry.
-        $this->unitOfWork->transactional(function () use ($event, $result): void {
+        $recorded = $this->unitOfWork->transactional(function () use ($event, $result): bool {
             if (!$this->ingestionInboxRepository->tryConsume($event->messageId)) {
                 // The final outcome was already recorded by a previous delivery
                 // (normal redelivery). Tripwire: if a future refactor ever lets a
@@ -86,7 +92,7 @@ final class NormalizedHotelEventHandler
                     'outcome' => 'terminal_already_recorded',
                 ]);
 
-                return;
+                return false;
             }
 
             $this->ingestionFailureRepository->record(
@@ -96,15 +102,21 @@ final class NormalizedHotelEventHandler
                 $result->kind,
                 $result->reason ?? '',
             );
+
+            return true;
         });
 
-        $this->integrationLogger->error('Invalid supplier data; event dropped', [
-            'supplier_id' => $event->supplierCode,
-            'supplier_hotel_id' => $event->supplierHotelId,
-            'message_id' => $event->messageId,
-            'outcome' => $result->kind->value,
-            'reason' => $result->reason,
-        ]);
+        // Only a delivery that actually recorded the failure signals it as a
+        // drop — a redelivery already logged its own no-op above.
+        if ($recorded) {
+            $this->integrationLogger->error('Invalid supplier data; event dropped', [
+                'supplier_id' => $event->supplierCode,
+                'supplier_hotel_id' => $event->supplierHotelId,
+                'message_id' => $event->messageId,
+                'outcome' => $result->kind->value,
+                'reason' => $result->reason,
+            ]);
+        }
     }
 
     /**
