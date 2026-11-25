@@ -71,6 +71,12 @@ final class CanonicalHotelWriter
         // failures can throw — the result type makes the pre-write rule
         // structural (the terminal/transient boundary is the try/catch shape).
         try {
+            // A1 — FOR UPDATE: two concurrent deliveries for the same supplier
+            // hotel (different message ids, e.g. two pull runs consumed by
+            // different workers) would both read canonical_hotel_id = NULL and
+            // onboard two golden records. The lock serializes them on the link
+            // row: the second worker blocks here, then sees the committed
+            // canonical id and merges via LWW instead of duplicating.
             $link = $this->supplierHotelLinkRepository->findForUpdate($event->supplierCode, $event->supplierHotelId);
 
             // D2 — the pull always writes the link (with the raw snapshot) in
