@@ -63,10 +63,10 @@ final class CanonicalHotelWriter
         }
 
         // The atomic write unit: from the gate insert to the last row, all of
-        // it commits or none of it. A duplicate delivery is an idempotent
-        // success — the final outcome for this message already exists.
+        // it commits or none of it. A duplicate delivery already has its final
+        // outcome committed — report it so the caller skips all follow-up work.
         if (!$this->ingestionInboxRepository->tryConsume($event->messageId)) {
-            return CanonicalWriteResult::succeeded();
+            return CanonicalWriteResult::duplicate();
         }
 
         if ($prepared->link->hasCanonical()) {

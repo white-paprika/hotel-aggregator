@@ -7,6 +7,7 @@ namespace App\CatalogFeature\Application\MessageHandler;
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Application\CanonicalHotelWriter;
 use App\CatalogFeature\Application\CanonicalWriteResult;
+use App\CatalogFeature\Application\WriteOutcome;
 use App\CatalogFeature\Domain\Repository\IngestionFailureRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use Psr\Log\LoggerInterface;
@@ -36,19 +37,17 @@ final class NormalizedHotelEventHandler
     {
         $result = $this->writer->write($event);
 
-        if ($result->isTerminal()) {
-            $this->recordTerminalFailure($event, $result);
-
-            return;
-        }
-
-        // Success or duplicate: the writer already committed the final outcome
-        // together with the dedupe gate. The hotel is now canonical, so any
-        // previously recorded failure for it is obsolete — mark it resolved in
-        // the same transaction.
-        // (Transient failures never reach this branch: they throw and are
-        // retried by the transport's retry strategy.)
-        $this->ingestionFailureRepository->markResolved($event->supplierCode, $event->supplierHotelId);
+        match ($result->outcome) {
+            WriteOutcome::Terminal => $this->recordTerminalFailure($event, $result),
+            // Success: the hotel is now canonical, so any previously recorded
+            // failure for it is obsolete — mark it resolved in the same
+            // transaction. (Transient failures never reach this branch: they
+            // throw and are retried by the transport's retry strategy.)
+            WriteOutcome::Succeeded => $this->ingestionFailureRepository->markResolved($event->supplierCode, $event->supplierHotelId),
+            // Duplicate: the final outcome for this message already exists —
+            // zero follow-up work, and no resolved-marking UPDATE on the hot path.
+            WriteOutcome::Duplicate => null,
+        };
     }
 
     /**

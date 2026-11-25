@@ -7,5 +7,6 @@ namespace App\CatalogFeature\Application;
 enum WriteOutcome
 {
     case Succeeded;
+    case Duplicate;
     case Terminal;
 }

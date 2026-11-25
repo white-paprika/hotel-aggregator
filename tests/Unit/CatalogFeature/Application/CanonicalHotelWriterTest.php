@@ -6,6 +6,7 @@ namespace App\Tests\Unit\CatalogFeature\Application;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Application\CanonicalHotelWriter;
+use App\CatalogFeature\Application\WriteOutcome;
 use App\CatalogFeature\Domain\Exception\TerminalReason;
 use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
@@ -46,7 +47,7 @@ final class CanonicalHotelWriterTest extends TestCase
         self::assertNotNull($hotels->find(1));
     }
 
-    public function testDuplicateDeliveryReturnsSucceededWithoutReWriting(): void
+    public function testDuplicateDeliveryReturnsDuplicateOutcomeWithoutReWriting(): void
     {
         $hotels = new InMemoryHotelRepository();
         $inbox = $this->inbox(claim: false); // gate already consumed
@@ -54,6 +55,7 @@ final class CanonicalHotelWriterTest extends TestCase
 
         $result = $writer->write($this->event(starRating: 5));
 
+        self::assertSame(WriteOutcome::Duplicate, $result->outcome);
         self::assertFalse($result->isTerminal());
         self::assertSame(1, $inbox->consumed);
         self::assertNull($hotels->find(1));

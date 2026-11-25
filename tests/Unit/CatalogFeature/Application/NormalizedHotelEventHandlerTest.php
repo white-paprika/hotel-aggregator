@@ -51,6 +51,33 @@ final class NormalizedHotelEventHandlerTest extends TestCase
         self::assertSame(1, $inbox->consumed);
     }
 
+    public function testDuplicateDeliveryDoesNotMarkFailuresResolved(): void
+    {
+        $failures = $this->failureRepository();
+        $inbox = $this->inbox(claim: true);
+        // the WRITER's gate was already consumed: write() returns Duplicate and
+        // the handler must do zero follow-up work — not even the resolved-mark
+        $handler = $this->handler($inbox, $failures, $this->unlinkedRow(), writerInboxClaim: false);
+
+        $handler($this->validEvent()); // must not throw
+
+        self::assertSame(0, $failures->recorded);
+        self::assertSame(0, $failures->resolved);
+        self::assertSame(0, $inbox->consumed);
+    }
+
+    public function testSuccessfulWriteMarksOpenFailuresResolved(): void
+    {
+        $failures = $this->failureRepository();
+        $inbox = $this->inbox(claim: true);
+        $handler = $this->handler($inbox, $failures, $this->unlinkedRow());
+
+        $handler($this->validEvent()); // must not throw
+
+        self::assertSame(0, $failures->recorded);
+        self::assertSame(1, $failures->resolved);
+    }
+
     public function testAnyTerminalIngestionFailureIsHandledWithoutTouchingTheHandler(): void
     {
         $failures = $this->failureRepository();
@@ -89,12 +116,17 @@ final class NormalizedHotelEventHandlerTest extends TestCase
         IngestionInboxRepositoryInterface $inbox,
         IngestionFailureRepositoryInterface $failures,
         SupplierHotelLinkRepositoryInterface $links,
+        bool $writerInboxClaim = true,
     ): NormalizedHotelEventHandler {
         $writer = new CanonicalHotelWriter(
-            new class implements IngestionInboxRepositoryInterface {
+            new class($writerInboxClaim) implements IngestionInboxRepositoryInterface {
+                public function __construct(private readonly bool $claim)
+                {
+                }
+
                 public function tryConsume(string $messageId): bool
                 {
-                    return true;
+                    return $this->claim;
                 }
             },
             new InMemoryHotelRepository(),
