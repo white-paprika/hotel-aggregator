@@ -51,13 +51,11 @@ final class CanonicalHotelWriter
             return; // already processed: no-op
         }
 
-        if ($link?->canonicalHotelId !== null) {
-            $this->hotels->upsertLww($hotel); // existing golden record: LWW apply
-
-            return;
+        if ($link?->hasCanonical()) {
+            $this->hotels->upsertLww($hotel); // already linked: LWW apply
+        } else {
+            $this->onboard($link?->rawPayload ?? [], $hotel, $event);
         }
-
-        $this->onboard($link?->rawPayload ?? [], $hotel, $event);
     }
 
     /**

@@ -20,4 +20,9 @@ final class SupplierHotelLinkState
         public readonly bool $isLocked,
     ) {
     }
+
+    public function hasCanonical(): bool
+    {
+        return $this->canonicalHotelId !== null;
+    }
 }
