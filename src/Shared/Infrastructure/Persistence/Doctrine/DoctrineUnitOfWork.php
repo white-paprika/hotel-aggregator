@@ -15,6 +15,9 @@ use Doctrine\ORM\EntityManagerInterface;
  * ANY exception (it assumes a failed flush corrupted the unit of work), but
  * our repositories are raw SQL and business exceptions (e.g. a domain failure
  * inside the write unit) must not poison the manager for the next unit.
+ *
+ * Not re-entrant: beginTransaction() fails if a transaction is already active
+ * (see UnitOfWorkInterface). No savepoints — compose whole units in one call.
  */
 final class DoctrineUnitOfWork implements UnitOfWorkInterface
 {

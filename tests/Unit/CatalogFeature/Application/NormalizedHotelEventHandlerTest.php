@@ -14,6 +14,7 @@ use App\CatalogFeature\Domain\Repository\IngestionFailureRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
+use App\Shared\Domain\Port\CounterInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use App\Tests\Unit\CatalogFeature\Domain\InMemoryHotelRepository;
 use PHPUnit\Framework\TestCase;
@@ -27,7 +28,8 @@ final class NormalizedHotelEventHandlerTest extends TestCase
     {
         $failures = $this->failureRepository();
         $inbox = $this->inbox(claim: true);
-        $handler = $this->handler($inbox, $failures, $this->unlinkedRow());
+        $counter = $this->counter();
+        $handler = $this->handler($inbox, $failures, $this->unlinkedRow(), counter: $counter);
 
         $handler($this->invalidEvent()); // must not throw — terminal failure is recorded and acked
 
@@ -36,6 +38,7 @@ final class NormalizedHotelEventHandlerTest extends TestCase
         self::assertStringContainsString('Star rating', $failures->lastReason);
         // the dedupe gate is written on the terminal path too, so a redelivery no-ops
         self::assertSame(1, $inbox->consumed);
+        self::assertSame(1, $counter->metrics['ingestion.write.terminal.invalid_data'] ?? 0);
     }
 
     public function testRedeliveryAfterCommittedTerminalOutcomeDoesNotDuplicateFailureRecord(): void
@@ -56,27 +59,31 @@ final class NormalizedHotelEventHandlerTest extends TestCase
     {
         $failures = $this->failureRepository();
         $inbox = $this->inbox(claim: true);
+        $counter = $this->counter();
         // the WRITER's gate was already consumed: write() returns Duplicate and
         // the handler must do zero follow-up work — not even the resolved-mark
-        $handler = $this->handler($inbox, $failures, $this->unlinkedRow(), writerInboxClaim: false);
+        $handler = $this->handler($inbox, $failures, $this->unlinkedRow(), writerInboxClaim: false, counter: $counter);
 
         $handler($this->validEvent()); // must not throw
 
         self::assertSame(0, $failures->recorded);
         self::assertSame(0, $failures->resolved);
         self::assertSame(0, $inbox->consumed);
+        self::assertSame(1, $counter->metrics['ingestion.write.duplicate'] ?? 0);
     }
 
     public function testSuccessfulWriteMarksOpenFailuresResolved(): void
     {
         $failures = $this->failureRepository();
         $inbox = $this->inbox(claim: true);
-        $handler = $this->handler($inbox, $failures, $this->unlinkedRow());
+        $counter = $this->counter();
+        $handler = $this->handler($inbox, $failures, $this->unlinkedRow(), counter: $counter);
 
         $handler($this->validEvent()); // must not throw
 
         self::assertSame(0, $failures->recorded);
         self::assertSame(1, $failures->resolved);
+        self::assertSame(1, $counter->metrics['ingestion.write.succeeded'] ?? 0);
     }
 
     public function testAnyTerminalIngestionFailureIsHandledWithoutTouchingTheHandler(): void
@@ -118,6 +125,7 @@ final class NormalizedHotelEventHandlerTest extends TestCase
         IngestionFailureRepositoryInterface $failures,
         SupplierHotelLinkRepositoryInterface $links,
         bool $writerInboxClaim = true,
+        ?CounterInterface $counter = null,
     ): NormalizedHotelEventHandler {
         $writer = new CanonicalHotelWriter(
             new class($writerInboxClaim) implements IngestionInboxRepositoryInterface {
@@ -136,7 +144,30 @@ final class NormalizedHotelEventHandlerTest extends TestCase
             $this->unitOfWork(),
         );
 
-        return new NormalizedHotelEventHandler($writer, $inbox, $failures, $this->unitOfWork(), new NullLogger());
+        return new NormalizedHotelEventHandler(
+            $writer,
+            $inbox,
+            $failures,
+            $this->unitOfWork(),
+            $counter ?? $this->counter(),
+            new NullLogger(),
+        );
+    }
+
+    /**
+     * @return CounterInterface&object{metrics: array<string, int>}
+     */
+    private function counter(): CounterInterface
+    {
+        return new class implements CounterInterface {
+            /** @var array<string, int> */
+            public array $metrics = [];
+
+            public function increment(string $metric, int $delta = 1): void
+            {
+                $this->metrics[$metric] = ($this->metrics[$metric] ?? 0) + $delta;
+            }
+        };
     }
 
     private function unitOfWork(): UnitOfWorkInterface

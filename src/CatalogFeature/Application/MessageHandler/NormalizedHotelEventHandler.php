@@ -10,6 +10,7 @@ use App\CatalogFeature\Application\CanonicalWriteResult;
 use App\CatalogFeature\Application\WriteOutcome;
 use App\CatalogFeature\Domain\Repository\IngestionFailureRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
+use App\Shared\Domain\Port\CounterInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Messenger\Attribute\AsMessageHandler;
@@ -31,6 +32,7 @@ final class NormalizedHotelEventHandler
         private readonly IngestionInboxRepositoryInterface $ingestionInboxRepository,
         private readonly IngestionFailureRepositoryInterface $ingestionFailureRepository,
         private readonly UnitOfWorkInterface $unitOfWork,
+        private readonly CounterInterface $counter,
         private readonly LoggerInterface $integrationLogger,
     ) {
     }
@@ -41,15 +43,26 @@ final class NormalizedHotelEventHandler
 
         match ($result->outcome) {
             WriteOutcome::Terminal => $this->recordTerminalFailure($event, $result),
-            // Success: the hotel is now canonical, so any previously recorded
-            // failure for it is obsolete — mark it resolved in the same
-            // transaction. (Transient failures never reach this branch: they
-            // throw and are retried by the transport's retry strategy.)
-            WriteOutcome::Succeeded => $this->ingestionFailureRepository->markResolved($event->supplierCode, $event->supplierHotelId),
+            WriteOutcome::Succeeded => $this->resolveOpenFailures($event),
             // Duplicate: the final outcome for this message already exists —
-            // zero follow-up work, and no resolved-marking UPDATE on the hot path.
-            WriteOutcome::Duplicate => null,
+            // zero follow-up work (no resolved-marking UPDATE, no resolution
+            // retry on the hot path).
+            WriteOutcome::Duplicate => $this->counter->increment('ingestion.write.duplicate'),
         };
+    }
+
+    /**
+     * Success follow-up: the hotel is now canonical, so any previously recorded
+     * failure for it is obsolete — mark it resolved. Deliberately OUTSIDE the
+     * writer's transaction (a single autocommit UPDATE): if it fails, the
+     * redelivery returns Duplicate and skips this step, so resolution is
+     * eventual — it happens again on the next successful write for this hotel.
+     * Nothing is lost, the row is merely stale-open until then.
+     */
+    private function resolveOpenFailures(NormalizedHotelEvent $event): void
+    {
+        $this->ingestionFailureRepository->markResolved($event->supplierCode, $event->supplierHotelId);
+        $this->counter->increment('ingestion.write.succeeded');
     }
 
     /**
@@ -95,5 +108,7 @@ final class NormalizedHotelEventHandler
             'outcome' => $result->kind->value,
             'reason' => $result->reason,
         ]);
+
+        $this->counter->increment('ingestion.write.terminal.' . $result->kind->value);
     }
 }

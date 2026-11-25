@@ -39,6 +39,9 @@ use Symfony\Component\Uid\Uuid;
  */
 final class CanonicalHotelWriter
 {
+    /** @var list<\Closure(NormalizedHotelEvent): ?ContractViolation> */
+    private readonly array $gates;
+
     public function __construct(
         private readonly IngestionInboxRepositoryInterface $ingestionInboxRepository,
         private readonly CanonicalHotelRepositoryInterface $canonicalHotelRepository,
@@ -46,6 +49,11 @@ final class CanonicalHotelWriter
         private readonly CanonicalHotelFactory $factory,
         private readonly UnitOfWorkInterface $unitOfWork,
     ) {
+        $this->gates = [
+            $this->messageIdGate(...),
+            $this->schemaVersionGate(...),
+            $this->supplierIdentityGate(...),
+        ];
     }
 
     public function write(NormalizedHotelEvent $event): CanonicalWriteResult
@@ -112,12 +120,13 @@ final class CanonicalHotelWriter
 
     /**
      * Runs the event-contract gates in order and returns the first violation.
-     * Adding a check means adding one gate to gates() — the write path itself
-     * never changes shape no matter how many checks exist.
+     * The gates are first-class callables bound once in the constructor (a
+     * high-RPS write must not allocate closures per message). Adding a check
+     * means adding one gate to the list — the write path never changes shape.
      */
     private function contractViolation(NormalizedHotelEvent $event): ?ContractViolation
     {
-        foreach ($this->gates() as $gate) {
+        foreach ($this->gates as $gate) {
             $violation = $gate($event);
             if ($violation !== null) {
                 return $violation;
@@ -125,21 +134,6 @@ final class CanonicalHotelWriter
         }
 
         return null;
-    }
-
-    /**
-     * The ordered event-contract gates. Each returns the violation it finds,
-     * or null to let the next gate run.
-     *
-     * @return list<\Closure(NormalizedHotelEvent): ?ContractViolation>
-     */
-    private function gates(): array
-    {
-        return [
-            $this->messageIdGate(...),
-            $this->schemaVersionGate(...),
-            $this->supplierIdentityGate(...),
-        ];
     }
 
     /**
@@ -189,14 +183,22 @@ final class CanonicalHotelWriter
      */
     private function supplierIdentityGate(NormalizedHotelEvent $event): ?ContractViolation
     {
-        if (mb_strlen($event->supplierCode) > 8 || mb_strlen($event->supplierHotelId) > 64) {
-            return new ContractViolation(TerminalReason::InvalidData, sprintf(
-                'Supplier identity exceeds column bounds (code "%s" > 8 or hotel id > 64 chars).',
-                $event->supplierCode,
-            ));
+        $oversized = [];
+        if (mb_strlen($event->supplierCode) > 8) {
+            $oversized[] = sprintf('supplier_code "%s" (> 8 chars)', $event->supplierCode);
+        }
+        if (mb_strlen($event->supplierHotelId) > 64) {
+            $oversized[] = 'supplier_hotel_id (> 64 chars)';
         }
 
-        return null;
+        if ($oversized === []) {
+            return null;
+        }
+
+        return new ContractViolation(TerminalReason::InvalidData, sprintf(
+            'Supplier identity exceeds column bounds: %s.',
+            implode(', ', $oversized),
+        ));
     }
 
     /**

@@ -49,6 +49,13 @@ services:
     App\Shared\Domain\Repository\UnitOfWorkInterface:
         alias: App\Shared\Infrastructure\Persistence\Doctrine\DoctrineUnitOfWork
 
+    App\Shared\Infrastructure\Metrics\LoggingCounter:
+        arguments:
+            $integrationLogger: '@monolog.logger.integration'
+
+    App\Shared\Domain\Port\CounterInterface:
+        alias: App\Shared\Infrastructure\Metrics\LoggingCounter
+
     App\CatalogFeature\Domain\Port\HotelMatcher:
         alias: App\CatalogFeature\Infrastructure\Matcher\DeterministicHotelMatcher
 
