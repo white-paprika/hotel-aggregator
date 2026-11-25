@@ -47,9 +47,9 @@ final class CanonicalHotelWriter
 
     public function write(NormalizedHotelEvent $event): CanonicalWriteResult
     {
-        $contractViolation = $this->schemaVersionGate($event) ?? $this->supplierIdentityGate($event);
-        if ($contractViolation !== null) {
-            return $contractViolation;
+        $violation = $this->schemaVersionGate($event) ?? $this->supplierIdentityGate($event);
+        if ($violation !== null) {
+            return CanonicalWriteResult::terminal($violation->kind, $violation->reason);
         }
 
         // Construct before you mutate: everything up to the first write can
@@ -109,10 +109,10 @@ final class CanonicalHotelWriter
      * Event contract gate: an event whose schema we don't understand must
      * never reach the write path.
      */
-    private function schemaVersionGate(NormalizedHotelEvent $event): ?CanonicalWriteResult
+    private function schemaVersionGate(NormalizedHotelEvent $event): ?ContractViolation
     {
         if ($event->schemaVersion !== NormalizedHotelEvent::SCHEMA_VERSION) {
-            return CanonicalWriteResult::terminal(TerminalReason::UnsupportedSchema, sprintf(
+            return new ContractViolation(TerminalReason::UnsupportedSchema, sprintf(
                 'Unsupported event schema version %d (expected %d).',
                 $event->schemaVersion,
                 NormalizedHotelEvent::SCHEMA_VERSION,
@@ -128,10 +128,10 @@ final class CanonicalHotelWriter
      * errors and retry forever in the failed queue; classified here they are
      * plain terminal data failures with a reason.
      */
-    private function supplierIdentityGate(NormalizedHotelEvent $event): ?CanonicalWriteResult
+    private function supplierIdentityGate(NormalizedHotelEvent $event): ?ContractViolation
     {
         if (mb_strlen($event->supplierCode) > 8 || mb_strlen($event->supplierHotelId) > 64) {
-            return CanonicalWriteResult::terminal(TerminalReason::InvalidData, sprintf(
+            return new ContractViolation(TerminalReason::InvalidData, sprintf(
                 'Supplier identity exceeds column bounds (code "%s" > 8 or hotel id > 64 chars).',
                 $event->supplierCode,
             ));
