@@ -15,11 +15,12 @@ use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 /**
  * Stage B entry point. The doctrine_transaction middleware wraps the call;
  * transient failures throw and are retried by the transport's retry strategy.
- * A domain/data failure is terminal: validation fails BEFORE any write (see
- * CanonicalHotelWriter, Phase 1), so the only rows that must survive it are
- * the dedupe gate + the failure record — written here, atomically, and acked.
- * That queue separation IS the classification: everything in `failed` is
- * transient and safe to replay.
+ * A domain/data failure is terminal: R1 (transform before you mutate, see
+ * CanonicalHotelWriter) guarantees validation failed BEFORE any write, so
+ * the only rows that must survive it are the dedupe gate + the failure
+ * record — written here, atomically, and acked (R3: the gate commits only
+ * together with a final outcome). That queue separation IS the
+ * classification (R4): everything in `failed` is transient and safe to replay.
  */
 #[AsMessageHandler]
 final class NormalizedHotelEventHandler

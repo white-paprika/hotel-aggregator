@@ -12,9 +12,23 @@ use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 
 /**
- * Single writer of canonical data (Stage B): dedupe gate → match → atomic
- * last-write-wins upsert / auto-onboard → link FK. Runs in one transaction
- * (the handler is wrapped by Messenger's doctrine_transaction middleware).
+ * Single writer of canonical data (Stage B). Demonstrates the four
+ * domain-write disciplines (docs/phase2-review.md §15 "Domain-write
+ * discipline"):
+ *
+ *  R1 transform before you mutate — the golden record is fully constructed
+ *     and validated before the first write; a terminal data failure
+ *     (InvalidCanonicalHotelDataException) leaves nothing half-written
+ *     by construction.
+ *  R2 one transaction = one atomic write unit — only the writes run inside
+ *     the doctrine_transaction middleware; anything thrown here is transient
+ *     and rolls the whole unit back (gate included), so a retry re-consumes.
+ *  R3 the dedupe gate commits only together with a final outcome — success
+ *     commits gate + writes; the terminal path commits gate + failure record
+ *     (see NormalizedHotelEventHandler); a transient failure rolls the gate
+ *     back with everything else.
+ *  R4 classify before catching — terminal InvalidCanonicalHotelDataException
+ *     vs transient: the class thrown decides the fate (ack + record vs retry).
  */
 final class CanonicalHotelWriter
 {
@@ -28,34 +42,37 @@ final class CanonicalHotelWriter
 
     public function write(NormalizedHotelEvent $event): void
     {
-        // Phase 1 — reads + pure construction. NO writes here, so a terminal
-        // data failure (InvalidCanonicalHotelDataException) leaves nothing
-        // half-written by construction — no rollback contract depends on the
-        // order of statements.
+        // R1 — reads + pure construction, no writes (validation-first).
         $link = $this->links->find($event->supplierCode, $event->supplierHotelId);
         $hotel = $this->toHotel($link?->canonicalHotelId, $event);
 
-        // Phase 2 — writes only. Runs inside the doctrine_transaction
-        // middleware; any failure here is transient/DB and rolls the whole
-        // transaction back (including the dedupe gate), so a retry re-consumes.
+        // R2/R3 — the atomic write unit begins here.
         if (!$this->inbox->tryConsume($event->messageId)) {
             return; // already processed: no-op
         }
 
         if ($link?->canonicalHotelId !== null) {
-            // Existing golden record → atomic last-write-wins.
-            $this->hotels->upsertLww($hotel);
+            $this->hotels->upsertLww($hotel); // existing golden record: LWW apply
 
             return;
         }
 
-        // Auto-onboard (1:1): new golden record + link (raw written by the pull).
+        $this->onboard($link?->rawPayload ?? [], $hotel, $event);
+    }
+
+    /**
+     * 1:1 auto-onboard — a new golden record is always created together with
+     * its supplier link, as one domain-named operation (raw payload was
+     * already written by the pull).
+     */
+    private function onboard(array $rawPayload, CanonicalHotel $hotel, NormalizedHotelEvent $event): void
+    {
         $newId = $this->hotels->insert($hotel);
         $this->links->attachCanonical(
             $event->supplierCode,
             $event->supplierHotelId,
             $newId,
-            $link?->rawPayload ?? [],
+            $rawPayload,
         );
     }
 
