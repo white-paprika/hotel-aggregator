@@ -11,9 +11,9 @@ namespace App\CatalogFeature\API\Event;
  * in `supplier_hotel_links.raw_payload` (written by the pull in the same
  * transaction).
  *
- * rooms/amenities are deliberately NOT carried (D1): the canonical model does
- * not use them yet — they stay in the pull-side NormalizedHotel and will be
- * re-added when a later phase canonicalizes room types.
+ * rooms/amenities are deliberately NOT carried: the canonical model does not
+ * use them yet. They stay in the pull-side NormalizedHotel and will be re-added
+ * here when a later phase canonicalizes room types.
  */
 final class NormalizedHotelEvent
 {

@@ -15,24 +15,24 @@ use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 
 /**
- * Single writer of canonical data (Stage B). Demonstrates the four
- * domain-write disciplines (docs/phase2-review.md §15 "Domain-write
- * discipline"):
+ * Single writer of canonical data (Stage B). Its contract rests on three
+ * invariants:
  *
- *  R1 transform before you mutate — the golden record is fully constructed
- *     and validated before the first write; a terminal data failure is
- *     returned as CanonicalWriteResult::terminal() before anything is written,
- *     so nothing is left half-written by construction.
- *  R2 one transaction = one atomic write unit — only the writes run inside
- *     the doctrine_transaction middleware; anything thrown here is transient
- *     and rolls the whole unit back (gate included), so a retry re-consumes.
- *  R3 the dedupe gate commits only together with a final outcome — success
- *     commits gate + writes; the terminal path commits gate + failure record
- *     (see NormalizedHotelEventHandler); a transient failure rolls the gate
- *     back with everything else.
- *  R4 classify the outcome — terminal outcomes are returned as values here;
- *     transient failures still throw. The handler records the terminal value
- *     and lets everything else propagate to the retry strategy.
+ *  - Construct before you mutate: the golden record is fully built and
+ *    validated BEFORE the first write. Data problems therefore surface as a
+ *    terminal result while nothing has been written yet — there is nothing to
+ *    roll back by construction, regardless of what this class grows into.
+ *  - One atomic write unit: only the writes run inside the
+ *    doctrine_transaction middleware. A failure there is infrastructural,
+ *    rolls the whole unit back (dedupe gate included), and the transport
+ *    retries the message from scratch.
+ *  - The dedupe gate commits only together with a final outcome: success
+ *    commits gate + canonical rows; a terminal outcome commits gate +
+ *    failure record (see NormalizedHotelEventHandler); an infrastructural
+ *    failure rolls the gate back with everything else.
+ *
+ * Terminal outcomes are returned as values (CanonicalWriteResult), transient
+ * failures throw — the return type itself separates them.
  */
 final class CanonicalHotelWriter
 {
@@ -46,8 +46,8 @@ final class CanonicalHotelWriter
 
     public function write(NormalizedHotelEvent $event): CanonicalWriteResult
     {
-        // B2 — event contract gate: an event we don't understand must never
-        // reach the write path.
+        // Event contract gate: an event whose schema we don't understand must
+        // never reach the write path.
         if ($event->schemaVersion !== NormalizedHotelEvent::SCHEMA_VERSION) {
             return CanonicalWriteResult::terminal(TerminalReason::UnsupportedSchema, sprintf(
                 'Unsupported event schema version %d (expected %d).',
@@ -56,9 +56,10 @@ final class CanonicalHotelWriter
             ));
         }
 
-        // A2 — link identity bounds (column limits): oversized keys would fail
-        // as "value too long" DB errors and retry forever in `failed`;
-        // classify them here as terminal data failures.
+        // The link table constrains supplier_code (8) and supplier_hotel_id
+        // (64). Without this check, oversized keys would fail as "value too
+        // long" DB errors and retry forever in the failed queue; classified
+        // here they are plain terminal data failures with a reason.
         if (mb_strlen($event->supplierCode) > 8 || mb_strlen($event->supplierHotelId) > 64) {
             return CanonicalWriteResult::terminal(TerminalReason::InvalidData, sprintf(
                 'Supplier identity exceeds column bounds (code "%s" > 8 or hotel id > 64 chars).',
@@ -66,23 +67,25 @@ final class CanonicalHotelWriter
             ));
         }
 
-        // R1 — transform before you mutate: terminal outcomes are produced
-        // here, before any write, as values. After this block, only transient
-        // failures can throw — the result type makes the pre-write rule
-        // structural (the terminal/transient boundary is the try/catch shape).
+        // Construct before you mutate: everything up to the first write can
+        // only produce a terminal RESULT. From the gate onwards, only
+        // infrastructural failures can throw — the try/catch shape is the
+        // boundary between "data problem" and "system problem".
         try {
-            // A1 — FOR UPDATE: two concurrent deliveries for the same supplier
-            // hotel (different message ids, e.g. two pull runs consumed by
-            // different workers) would both read canonical_hotel_id = NULL and
-            // onboard two golden records. The lock serializes them on the link
-            // row: the second worker blocks here, then sees the committed
-            // canonical id and merges via LWW instead of duplicating.
+            // The link read takes a row lock. Without it, two concurrent
+            // deliveries for the same supplier hotel (different message ids,
+            // e.g. two pull runs consumed by different workers) could both
+            // read canonical_hotel_id = NULL and each onboard its own golden
+            // record. The lock serializes them: the second worker blocks here,
+            // then sees the committed canonical id and merges via LWW instead
+            // of duplicating.
             $link = $this->supplierHotelLinkRepository->findForUpdate($event->supplierCode, $event->supplierHotelId);
 
-            // D2 — the pull always writes the link (with the raw snapshot) in
-            // the same transaction as the event; an event without one is a
-            // pipeline anomaly. Strict: terminal, never a link with an empty
-            // raw_payload (silent provenance loss).
+            // The pull always writes this link (with the raw snapshot) in the
+            // same transaction as the event. A missing link means the event
+            // arrived without a preceding pull — treat it as terminal rather
+            // than creating a link with an empty raw snapshot, which would
+            // silently lose provenance.
             if ($link === null) {
                 return CanonicalWriteResult::terminal(TerminalReason::MissingLink, sprintf(
                     'No supplier link for %s/%s — event without a preceding pull.',
@@ -96,9 +99,11 @@ final class CanonicalHotelWriter
             return CanonicalWriteResult::terminal($this->kindFor($e), $e->getMessage());
         }
 
-        // R2/R3 — the atomic write unit begins here.
+        // The atomic write unit: from the gate insert to the last row, all of
+        // it commits or none of it. A duplicate delivery is an idempotent
+        // success — the final outcome for this message already exists.
         if (!$this->ingestionInboxRepository->tryConsume($event->messageId)) {
-            return CanonicalWriteResult::succeeded(); // already processed: idempotent success
+            return CanonicalWriteResult::succeeded();
         }
 
         if ($link->hasCanonical()) {

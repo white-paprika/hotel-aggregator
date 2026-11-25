@@ -13,13 +13,13 @@ use Psr\Log\LoggerInterface;
 use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 
 /**
- * Stage B entry point. The doctrine_transaction middleware wraps the call;
- * transient failures (anything the writer does not classify as terminal) throw
- * and are retried by the transport's retry strategy. The writer returns a
- * CanonicalWriteResult: terminal outcomes are recorded here (R3 — the gate
- * commits only together with a final outcome), everything else is a normal
- * success or duplicate. No try/catch: the classification already happened in
- * the writer, so the handler is a pure "apply the outcome" step (R4).
+ * Stage B entry point. The doctrine_transaction middleware wraps the call, so
+ * everything below runs in one transaction. The writer returns a
+ * CanonicalWriteResult: terminal outcomes are persisted here, everything else
+ * is a normal success or duplicate. Infrastructural failures (DB down, locks)
+ * throw and are retried by the transport's retry strategy — the writer never
+ * returns them as values. No try/catch: classification happened inside the
+ * writer; this handler only applies the outcome it receives.
  */
 #[AsMessageHandler]
 final class NormalizedHotelEventHandler
@@ -42,20 +42,20 @@ final class NormalizedHotelEventHandler
             return;
         }
 
-        // success / duplicate: the writer already committed the final outcome
-        // with the gate (R3), so the durable terminal record is obsolete —
-        // resolve any open failure for this hotel in the same transaction.
-        // transient failures never reach this branch: they throw and are
-        // retried by the transport's retry strategy (not a value we handle)
+        // Success or duplicate: the writer already committed the final outcome
+        // together with the dedupe gate. The hotel is now canonical, so any
+        // previously recorded failure for it is obsolete — mark it resolved in
+        // the same transaction.
+        // (Transient failures never reach this branch: they throw and are
+        // retried by the transport's retry strategy.)
         $this->ingestionFailureRepository->markResolved($event->supplierCode, $event->supplierHotelId);
     }
 
     /**
-     * Terminal postprocessing (R3/R4): the writer classified the outcome and
-     * did not consume the gate on this path, so the final outcome is persisted
-     * here. The gate dedupes the failure record too: only the delivery that
-     * claims the gate records, so a redelivery after a committed terminal
-     * outcome no-ops.
+     * Terminal postprocessing: the writer classified the outcome but consumed
+     * no gate on this path, so the final outcome is persisted here. The gate
+     * dedupes the failure record as well: only the delivery that claims the
+     * gate records, so a redelivery after a committed terminal outcome no-ops.
      */
     private function recordTerminalFailure(NormalizedHotelEvent $event, CanonicalWriteResult $result): void
     {
