@@ -33,9 +33,9 @@ use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 final class CanonicalHotelWriter
 {
     public function __construct(
-        private readonly IngestionInboxRepositoryInterface $inbox,
-        private readonly CanonicalHotelRepositoryInterface $hotels,
-        private readonly SupplierHotelLinkRepositoryInterface $links,
+        private readonly IngestionInboxRepositoryInterface $ingestionInboxRepository,
+        private readonly CanonicalHotelRepositoryInterface $canonicalHotelRepository,
+        private readonly SupplierHotelLinkRepositoryInterface $supplierHotelLinkRepository,
         private readonly CanonicalHotelFactory $factory,
     ) {
     }
@@ -43,16 +43,16 @@ final class CanonicalHotelWriter
     public function write(NormalizedHotelEvent $event): void
     {
         // R1 — reads + pure construction, no writes (validation-first).
-        $link = $this->links->find($event->supplierCode, $event->supplierHotelId);
+        $link = $this->supplierHotelLinkRepository->find($event->supplierCode, $event->supplierHotelId);
         $hotel = $this->toHotel($link?->canonicalHotelId, $event);
 
         // R2/R3 — the atomic write unit begins here.
-        if (!$this->inbox->tryConsume($event->messageId)) {
+        if (!$this->ingestionInboxRepository->tryConsume($event->messageId)) {
             return; // already processed: no-op
         }
 
         if ($link?->hasCanonical()) {
-            $this->hotels->upsertLww($hotel); // already linked: LWW apply
+            $this->canonicalHotelRepository->upsertLww($hotel); // already linked: LWW apply
         } else {
             $this->onboard($link?->rawPayload ?? [], $hotel, $event);
         }
@@ -65,8 +65,8 @@ final class CanonicalHotelWriter
      */
     private function onboard(array $rawPayload, CanonicalHotel $hotel, NormalizedHotelEvent $event): void
     {
-        $newId = $this->hotels->insert($hotel);
-        $this->links->attachCanonical(
+        $newId = $this->canonicalHotelRepository->insert($hotel);
+        $this->supplierHotelLinkRepository->attachCanonical(
             $event->supplierCode,
             $event->supplierHotelId,
             $newId,

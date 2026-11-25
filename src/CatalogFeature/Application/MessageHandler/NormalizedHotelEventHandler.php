@@ -27,8 +27,8 @@ final class NormalizedHotelEventHandler
 {
     public function __construct(
         private readonly CanonicalHotelWriter $writer,
-        private readonly IngestionInboxRepositoryInterface $inbox,
-        private readonly IngestionFailureRepositoryInterface $failures,
+        private readonly IngestionInboxRepositoryInterface $ingestionInboxRepository,
+        private readonly IngestionFailureRepositoryInterface $ingestionFailureRepository,
         private readonly LoggerInterface $integrationLogger,
     ) {
     }
@@ -43,8 +43,8 @@ final class NormalizedHotelEventHandler
             // reason (they commit with the middleware's transaction), signal
             // it, ack it. Recovery is a fresh pull after the supplier fixes
             // the data (or our validation is corrected).
-            $this->inbox->tryConsume($event->messageId);
-            $this->failures->record(
+            $this->ingestionInboxRepository->tryConsume($event->messageId);
+            $this->ingestionFailureRepository->record(
                 $event->messageId,
                 $event->supplierCode,
                 $event->supplierHotelId,
