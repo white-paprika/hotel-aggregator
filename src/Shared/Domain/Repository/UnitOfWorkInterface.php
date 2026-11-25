@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace App\IngestionFeature\Domain\Repository;
+namespace App\Shared\Domain\Repository;
 
 /**
  * Domain port for transactional scopes. The Application layer composes atomic

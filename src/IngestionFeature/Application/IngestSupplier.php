@@ -9,7 +9,7 @@ use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
-use App\IngestionFeature\Domain\Repository\UnitOfWorkInterface;
+use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Uid\Uuid;
 

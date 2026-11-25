@@ -14,6 +14,7 @@ use App\CatalogFeature\Domain\Repository\IngestionFailureRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
+use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use App\Tests\Unit\CatalogFeature\Domain\InMemoryHotelRepository;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
@@ -132,9 +133,20 @@ final class NormalizedHotelEventHandlerTest extends TestCase
             new InMemoryHotelRepository(),
             $links,
             new CanonicalHotelFactory(),
+            $this->unitOfWork(),
         );
 
-        return new NormalizedHotelEventHandler($writer, $inbox, $failures, new NullLogger());
+        return new NormalizedHotelEventHandler($writer, $inbox, $failures, $this->unitOfWork(), new NullLogger());
+    }
+
+    private function unitOfWork(): UnitOfWorkInterface
+    {
+        return new class implements UnitOfWorkInterface {
+            public function transactional(callable $operation): mixed
+            {
+                return $operation();
+            }
+        };
     }
 
     /**

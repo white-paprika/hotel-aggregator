@@ -10,17 +10,18 @@ use App\CatalogFeature\Application\CanonicalWriteResult;
 use App\CatalogFeature\Application\WriteOutcome;
 use App\CatalogFeature\Domain\Repository\IngestionFailureRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
+use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 
 /**
- * Stage B entry point. The doctrine_transaction middleware wraps the call, so
- * everything below runs in one transaction. The writer returns a
- * CanonicalWriteResult: terminal outcomes are persisted here, everything else
- * is a normal success or duplicate. Infrastructural failures (DB down, locks)
- * throw and are retried by the transport's retry strategy — the writer never
- * returns them as values. No try/catch: classification happened inside the
- * writer; this handler only applies the outcome it receives.
+ * Stage B entry point. The writer returns a CanonicalWriteResult: terminal
+ * outcomes are persisted here (gate + failure record as one atomic pair),
+ * everything else is a success or duplicate. Infrastructural failures (DB
+ * down, locks) throw and are retried by the transport's retry strategy — the
+ * writer never returns them as values. No try/catch: classification happened
+ * inside the writer; this handler only applies the outcome it receives. Each
+ * atomic unit owns its transaction explicitly (UnitOfWork port).
  */
 #[AsMessageHandler]
 final class NormalizedHotelEventHandler
@@ -29,6 +30,7 @@ final class NormalizedHotelEventHandler
         private readonly CanonicalHotelWriter $writer,
         private readonly IngestionInboxRepositoryInterface $ingestionInboxRepository,
         private readonly IngestionFailureRepositoryInterface $ingestionFailureRepository,
+        private readonly UnitOfWorkInterface $unitOfWork,
         private readonly LoggerInterface $integrationLogger,
     ) {
     }
@@ -58,28 +60,33 @@ final class NormalizedHotelEventHandler
      */
     private function recordTerminalFailure(NormalizedHotelEvent $event, CanonicalWriteResult $result): void
     {
-        if (!$this->ingestionInboxRepository->tryConsume($event->messageId)) {
-            // The final outcome was already recorded by a previous delivery
-            // (normal redelivery). Tripwire: if a future refactor ever lets a
-            // terminal outcome reach here AFTER the gate was consumed in the
-            // same run, this line makes the silent drop visible in the logs.
-            $this->integrationLogger->info('Terminal outcome already recorded; redelivery no-op', [
-                'supplier_id' => $event->supplierCode,
-                'supplier_hotel_id' => $event->supplierHotelId,
-                'message_id' => $event->messageId,
-                'outcome' => 'terminal_already_recorded',
-            ]);
+        // The gate + failure record are one atomic pair: a redelivery after a
+        // committed terminal outcome claims the gate falsely and no-ops, and a
+        // failure to write either rolls both back for the retry.
+        $this->unitOfWork->transactional(function () use ($event, $result): void {
+            if (!$this->ingestionInboxRepository->tryConsume($event->messageId)) {
+                // The final outcome was already recorded by a previous delivery
+                // (normal redelivery). Tripwire: if a future refactor ever lets a
+                // terminal outcome reach here AFTER the gate was consumed in the
+                // same run, this line makes the silent drop visible in the logs.
+                $this->integrationLogger->info('Terminal outcome already recorded; redelivery no-op', [
+                    'supplier_id' => $event->supplierCode,
+                    'supplier_hotel_id' => $event->supplierHotelId,
+                    'message_id' => $event->messageId,
+                    'outcome' => 'terminal_already_recorded',
+                ]);
 
-            return;
-        }
+                return;
+            }
 
-        $this->ingestionFailureRepository->record(
-            $event->messageId,
-            $event->supplierCode,
-            $event->supplierHotelId,
-            $result->kind,
-            $result->reason ?? '',
-        );
+            $this->ingestionFailureRepository->record(
+                $event->messageId,
+                $event->supplierCode,
+                $event->supplierHotelId,
+                $result->kind,
+                $result->reason ?? '',
+            );
+        });
 
         $this->integrationLogger->error('Invalid supplier data; event dropped', [
             'supplier_id' => $event->supplierCode,

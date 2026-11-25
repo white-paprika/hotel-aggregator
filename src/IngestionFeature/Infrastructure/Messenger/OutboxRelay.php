@@ -6,7 +6,7 @@ namespace App\IngestionFeature\Infrastructure\Messenger;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
-use App\IngestionFeature\Domain\Repository\UnitOfWorkInterface;
+use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Messenger\Envelope;
 use Symfony\Component\Messenger\Transport\Sender\SenderInterface;

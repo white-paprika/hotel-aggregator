@@ -6,7 +6,7 @@ namespace App\Tests\Functional\Ingestion;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
-use App\IngestionFeature\Domain\Repository\UnitOfWorkInterface;
+use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use App\IngestionFeature\Infrastructure\Messenger\OutboxRelay;
 use Psr\Log\NullLogger;
 use Symfony\Component\Messenger\Envelope;

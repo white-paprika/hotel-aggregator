@@ -11,7 +11,7 @@ use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\Application\IngestSupplier;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
-use App\IngestionFeature\Domain\Repository\UnitOfWorkInterface;
+use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
 

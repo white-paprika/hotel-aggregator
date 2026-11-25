@@ -2,13 +2,14 @@ framework:
     messenger:
         failure_transport: failed
 
+        # Atomicity is owned by the code now: the writer and the handler wrap
+        # their write units in the UnitOfWork port (explicit transactions).
+        # No doctrine_transaction middleware — an ambient transaction that the
+        # application cannot see would silently degrade (raw SQL auto-commits,
+        # FOR UPDATE locks lose their effect) if a handler were ever called
+        # outside the bus.
         buses:
             messenger.bus.default:
-                # The canonical write must be atomic: inbox gate + canonical rows +
-                # link FK commit together or not at all. Without this middleware the
-                # raw-SQL statements auto-commit individually (found during cleanup).
-                middleware:
-                    - doctrine_transaction
 
         transports:
             ingestion:

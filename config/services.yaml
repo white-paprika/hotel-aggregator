@@ -46,8 +46,8 @@ services:
     App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface:
         alias: App\IngestionFeature\Infrastructure\Repository\DoctrineOutboxRepository
 
-    App\IngestionFeature\Domain\Repository\UnitOfWorkInterface:
-        alias: App\IngestionFeature\Infrastructure\Persistence\Doctrine\DoctrineUnitOfWork
+    App\Shared\Domain\Repository\UnitOfWorkInterface:
+        alias: App\Shared\Infrastructure\Persistence\Doctrine\DoctrineUnitOfWork
 
     App\CatalogFeature\Domain\Port\HotelMatcher:
         alias: App\CatalogFeature\Infrastructure\Matcher\DeterministicHotelMatcher

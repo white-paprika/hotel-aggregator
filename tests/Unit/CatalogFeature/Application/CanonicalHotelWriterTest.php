@@ -12,6 +12,7 @@ use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
+use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use App\Tests\Unit\CatalogFeature\Domain\InMemoryHotelRepository;
 use PHPUnit\Framework\TestCase;
 
@@ -21,7 +22,7 @@ final class CanonicalHotelWriterTest extends TestCase
     {
         $hotels = new InMemoryHotelRepository();
         $inbox = $this->inbox(claim: true);
-        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->unlinkedRow(), new CanonicalHotelFactory());
+        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->unlinkedRow(), new CanonicalHotelFactory(), $this->unitOfWork());
 
         $result = $writer->write($this->event(starRating: 99));
 
@@ -37,7 +38,7 @@ final class CanonicalHotelWriterTest extends TestCase
     {
         $hotels = new InMemoryHotelRepository();
         $inbox = $this->inbox(claim: true);
-        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->unlinkedRow(), new CanonicalHotelFactory());
+        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->unlinkedRow(), new CanonicalHotelFactory(), $this->unitOfWork());
 
         $result = $writer->write($this->event(starRating: 5));
 
@@ -51,7 +52,7 @@ final class CanonicalHotelWriterTest extends TestCase
     {
         $hotels = new InMemoryHotelRepository();
         $inbox = $this->inbox(claim: false); // gate already consumed
-        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->unlinkedRow(), new CanonicalHotelFactory());
+        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->unlinkedRow(), new CanonicalHotelFactory(), $this->unitOfWork());
 
         $result = $writer->write($this->event(starRating: 5));
 
@@ -65,7 +66,7 @@ final class CanonicalHotelWriterTest extends TestCase
     {
         $hotels = new InMemoryHotelRepository();
         $inbox = $this->inbox(claim: true);
-        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->emptyLinks(), new CanonicalHotelFactory());
+        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->emptyLinks(), new CanonicalHotelFactory(), $this->unitOfWork());
 
         $result = $writer->write($this->event(starRating: 5));
 
@@ -79,7 +80,7 @@ final class CanonicalHotelWriterTest extends TestCase
     {
         $hotels = new InMemoryHotelRepository();
         $inbox = $this->inbox(claim: true);
-        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->emptyLinks(), new CanonicalHotelFactory());
+        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->emptyLinks(), new CanonicalHotelFactory(), $this->unitOfWork());
 
         $result = $writer->write($this->event(starRating: 5, schemaVersion: 99));
 
@@ -93,7 +94,7 @@ final class CanonicalHotelWriterTest extends TestCase
     {
         $hotels = new InMemoryHotelRepository();
         $inbox = $this->inbox(claim: true);
-        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->emptyLinks(), new CanonicalHotelFactory());
+        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->emptyLinks(), new CanonicalHotelFactory(), $this->unitOfWork());
 
         $result = $writer->write($this->event(starRating: 5, supplierHotelId: str_repeat('x', 100)));
 
@@ -106,7 +107,7 @@ final class CanonicalHotelWriterTest extends TestCase
     {
         $hotels = new InMemoryHotelRepository();
         $inbox = $this->inbox(claim: true);
-        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->emptyLinks(), new CanonicalHotelFactory());
+        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->emptyLinks(), new CanonicalHotelFactory(), $this->unitOfWork());
 
         $result = $writer->write($this->event(starRating: 5, messageId: 'not-a-uuid'));
 
@@ -170,6 +171,16 @@ final class CanonicalHotelWriterTest extends TestCase
 
             public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, array $rawPayload): void
             {
+            }
+        };
+    }
+
+    private function unitOfWork(): UnitOfWorkInterface
+    {
+        return new class implements UnitOfWorkInterface {
+            public function transactional(callable $operation): mixed
+            {
+                return $operation();
             }
         };
     }

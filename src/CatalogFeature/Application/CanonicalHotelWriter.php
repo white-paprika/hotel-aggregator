@@ -13,6 +13,7 @@ use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
 use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
+use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use Symfony\Component\Uid\Uuid;
 
 /**
@@ -23,10 +24,11 @@ use Symfony\Component\Uid\Uuid;
  *    validated BEFORE the first write. Data problems therefore surface as a
  *    terminal result while nothing has been written yet — there is nothing to
  *    roll back by construction, regardless of what this class grows into.
- *  - One atomic write unit: only the writes run inside the
- *    doctrine_transaction middleware. A failure there is infrastructural,
- *    rolls the whole unit back (dedupe gate included), and the transport
- *    retries the message from scratch.
+ *  - One atomic write unit: the gate + canonical rows run inside an explicit
+ *    UnitOfWork transaction owned by this class — a failure there is
+ *    infrastructural, rolls the whole unit back (dedupe gate included), and
+ *    the transport retries the message from scratch. The atomicity is part of
+ *    this code, not an ambient assumption about the caller's context.
  *  - The dedupe gate commits only together with a final outcome: success
  *    commits gate + canonical rows; a terminal outcome commits gate +
  *    failure record (see NormalizedHotelEventHandler); an infrastructural
@@ -42,6 +44,7 @@ final class CanonicalHotelWriter
         private readonly CanonicalHotelRepositoryInterface $canonicalHotelRepository,
         private readonly SupplierHotelLinkRepositoryInterface $supplierHotelLinkRepository,
         private readonly CanonicalHotelFactory $factory,
+        private readonly UnitOfWorkInterface $unitOfWork,
     ) {
     }
 
@@ -52,30 +55,32 @@ final class CanonicalHotelWriter
             return CanonicalWriteResult::terminal($violation->kind, $violation->reason);
         }
 
-        // Construct before you mutate: everything up to the first write can
-        // only produce a terminal RESULT. prepare() is the boundary — it
-        // throws \DomainException for terminal conditions, and from the gate
-        // onwards only infrastructural failures can throw.
+        // Construct before you mutate: prepare() can only produce a terminal
+        // RESULT, thrown as \DomainException — from the gate onwards only
+        // infrastructural failures can throw. The write unit owns its own
+        // transaction (explicit UnitOfWork, not an ambient middleware), so the
+        // FOR UPDATE lock in prepare() is always meaningful and the gate +
+        // canonical rows always commit or roll back together.
         try {
-            $prepared = $this->prepare($event);
+            return $this->unitOfWork->transactional(function () use ($event): CanonicalWriteResult {
+                $prepared = $this->prepare($event);
+
+                if (!$this->ingestionInboxRepository->tryConsume($event->messageId)) {
+                    // duplicate: the final outcome for this message already exists
+                    return CanonicalWriteResult::duplicate();
+                }
+
+                if ($prepared->link->hasCanonical()) {
+                    $this->canonicalHotelRepository->upsertLww($prepared->hotel); // already linked: LWW apply
+                } else {
+                    $this->onboard($prepared->link->rawPayload, $prepared->hotel, $event);
+                }
+
+                return CanonicalWriteResult::succeeded();
+            });
         } catch (\DomainException $e) {
             return CanonicalWriteResult::terminal($this->kindFor($e), $e->getMessage());
         }
-
-        // The atomic write unit: from the gate insert to the last row, all of
-        // it commits or none of it. A duplicate delivery already has its final
-        // outcome committed — report it so the caller skips all follow-up work.
-        if (!$this->ingestionInboxRepository->tryConsume($event->messageId)) {
-            return CanonicalWriteResult::duplicate();
-        }
-
-        if ($prepared->link->hasCanonical()) {
-            $this->canonicalHotelRepository->upsertLww($prepared->hotel); // already linked: LWW apply
-        } else {
-            $this->onboard($prepared->link->rawPayload, $prepared->hotel, $event);
-        }
-
-        return CanonicalWriteResult::succeeded();
     }
 
     /**
