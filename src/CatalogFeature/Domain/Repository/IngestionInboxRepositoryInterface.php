@@ -10,8 +10,9 @@ namespace App\CatalogFeature\Domain\Repository;
 interface IngestionInboxRepositoryInterface
 {
     /**
-     * Atomically claims a message id. Returns false when it was already
-     * consumed (the caller must no-op).
+     * Claim-or-detect-duplicate in one statement: inserts the inbox row
+     * (the claim) and reports whether the row already existed. The claim
+     * commits only together with the caller's final outcome.
      */
-    public function tryConsume(string $messageId): bool;
+    public function claim(string $messageId): InboxClaimResult;
 }

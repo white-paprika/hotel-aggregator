@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\CatalogFeature\Infrastructure\Repository;
 
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
+use App\CatalogFeature\Domain\Repository\InboxClaimResult;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\Clock\ClockInterface;
@@ -21,7 +22,7 @@ final class DoctrineIngestionInboxRepository implements IngestionInboxRepository
     ) {
     }
 
-    public function tryConsume(string $messageId): bool
+    public function claim(string $messageId): InboxClaimResult
     {
         $affected = $this->entityManager->getConnection()->executeStatement(
             'INSERT INTO ingestion_inbox (message_id, consumed_at) VALUES (:message_id, :consumed_at)
@@ -36,6 +37,6 @@ final class DoctrineIngestionInboxRepository implements IngestionInboxRepository
             ],
         );
 
-        return $affected > 0;
+        return $affected > 0 ? InboxClaimResult::Claimed : InboxClaimResult::AlreadyClaimed;
     }
 }

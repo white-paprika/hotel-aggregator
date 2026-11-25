@@ -11,6 +11,7 @@ use App\CatalogFeature\Application\MessageHandler\NormalizedHotelEventHandler;
 use App\CatalogFeature\Domain\Exception\TerminalReason;
 use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
 use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
+use App\CatalogFeature\Domain\Repository\InboxClaimResult;
 use App\CatalogFeature\Domain\Repository\IngestionFailureRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
@@ -134,9 +135,9 @@ final class NormalizedHotelEventHandlerTest extends TestCase
                 {
                 }
 
-                public function tryConsume(string $messageId): bool
+                public function claim(string $messageId): InboxClaimResult
                 {
-                    return $this->claim;
+                    return $this->claim ? InboxClaimResult::Claimed : InboxClaimResult::AlreadyClaimed;
                 }
             },
             new InMemoryHotelRepository(),
@@ -223,11 +224,11 @@ final class NormalizedHotelEventHandlerTest extends TestCase
             {
             }
 
-            public function tryConsume(string $messageId): bool
+            public function claim(string $messageId): InboxClaimResult
             {
                 ++$this->consumed;
 
-                return $this->claim;
+                return $this->claim ? InboxClaimResult::Claimed : InboxClaimResult::AlreadyClaimed;
             }
         };
     }

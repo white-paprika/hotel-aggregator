@@ -11,6 +11,7 @@ use App\CatalogFeature\Application\WriteOutcome;
 use App\CatalogFeature\Domain\Exception\TerminalReason;
 use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
 use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
+use App\CatalogFeature\Domain\Repository\InboxClaimResult;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
@@ -118,11 +119,11 @@ final class CanonicalHotelWriterTest extends TestCase
             {
             }
 
-            public function tryConsume(string $messageId): bool
+            public function claim(string $messageId): InboxClaimResult
             {
                 ++$this->consumed;
 
-                return $this->claim;
+                return $this->claim ? InboxClaimResult::Claimed : InboxClaimResult::AlreadyClaimed;
             }
         };
     }

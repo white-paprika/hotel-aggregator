@@ -8,6 +8,7 @@ use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Application\CanonicalHotelWriter;
 use App\CatalogFeature\Application\CanonicalWriteResult;
 use App\CatalogFeature\Application\WriteOutcome;
+use App\CatalogFeature\Domain\Repository\InboxClaimResult;
 use App\CatalogFeature\Domain\Repository\IngestionFailureRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use App\Shared\Domain\Port\CounterInterface;
@@ -73,7 +74,7 @@ final class NormalizedHotelEventHandler
         // Gate + failure record are one atomic pair: a failure to write either
         // rolls both back and the transport retries.
         $recorded = $this->unitOfWork->transactional(function () use ($event, $result): bool {
-            if (!$this->ingestionInboxRepository->tryConsume($event->messageId)) {
+            if ($this->ingestionInboxRepository->claim($event->messageId) === InboxClaimResult::AlreadyClaimed) {
                 return false;
             }
 

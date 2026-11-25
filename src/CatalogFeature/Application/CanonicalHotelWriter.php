@@ -11,6 +11,7 @@ use App\CatalogFeature\Domain\Exception\TerminalReason;
 use App\CatalogFeature\Domain\Exception\UnknownRoomTypeException;
 use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
 use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
+use App\CatalogFeature\Domain\Repository\InboxClaimResult;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
@@ -53,7 +54,7 @@ final class CanonicalHotelWriter
             return $this->unitOfWork->transactional(function () use ($event): CanonicalWriteResult {
                 $prepared = $this->prepare($event);
 
-                if (!$this->ingestionInboxRepository->tryConsume($event->messageId)) {
+                if ($this->ingestionInboxRepository->claim($event->messageId) === InboxClaimResult::AlreadyClaimed) {
                     return CanonicalWriteResult::duplicate(); // final outcome for this message already exists
                 }
 
