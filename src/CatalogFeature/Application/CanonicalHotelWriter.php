@@ -6,7 +6,6 @@ namespace App\CatalogFeature\Application;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Domain\Entity\CanonicalHotel;
-use App\CatalogFeature\Domain\Exception\InvalidCanonicalHotelDataException;
 use App\CatalogFeature\Domain\Exception\MissingSupplierLinkException;
 use App\CatalogFeature\Domain\Exception\TerminalReason;
 use App\CatalogFeature\Domain\Exception\UnknownRoomTypeException;
@@ -14,6 +13,7 @@ use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
 use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
+use Symfony\Component\Uid\Uuid;
 
 /**
  * Single writer of canonical data (Stage B). Its contract rests on three
@@ -47,7 +47,7 @@ final class CanonicalHotelWriter
 
     public function write(NormalizedHotelEvent $event): CanonicalWriteResult
     {
-        $violation = $this->schemaVersionGate($event) ?? $this->supplierIdentityGate($event);
+        $violation = $this->messageIdGate($event) ?? $this->schemaVersionGate($event) ?? $this->supplierIdentityGate($event);
         if ($violation !== null) {
             return CanonicalWriteResult::terminal($violation->kind, $violation->reason);
         }
@@ -106,8 +106,30 @@ final class CanonicalHotelWriter
     }
 
     /**
+     * The message id is the identity of the whole delivery: the inbox gate and
+     * the failure record both bind it as a UUID. A malformed id would fail as
+     * a "invalid UUID" DB error and retry forever in the failed queue;
+     * classified here it is a plain terminal violation with a reason.
+     */
+    private function messageIdGate(NormalizedHotelEvent $event): ?ContractViolation
+    {
+        if (!Uuid::isValid($event->messageId)) {
+            return new ContractViolation(TerminalReason::InvalidMessageId, sprintf(
+                'Message id "%s" is not a valid UUID.',
+                $event->messageId,
+            ));
+        }
+
+        return null;
+    }
+
+    /**
      * Event contract gate: an event whose schema we don't understand must
-     * never reach the write path.
+     * never reach the write path. This is the version-skew defense (two
+     * deployments sharing the queue): it must stay BEFORE prepare(), which
+     * touches fields a differently-shaped message may not have. A shape change
+     * without a SCHEMA_VERSION bump would skip this gate and fail deeper in
+     * prepare() as a retryable TypeError instead.
      */
     private function schemaVersionGate(NormalizedHotelEvent $event): ?ContractViolation
     {

@@ -100,6 +100,20 @@ final class CanonicalHotelWriterTest extends TestCase
         self::assertSame(0, $inbox->consumed);
     }
 
+    public function testMalformedMessageIdIsTerminalWithoutWrites(): void
+    {
+        $hotels = new InMemoryHotelRepository();
+        $inbox = $this->inbox(claim: true);
+        $writer = new CanonicalHotelWriter($inbox, $hotels, $this->emptyLinks(), new CanonicalHotelFactory());
+
+        $result = $writer->write($this->event(starRating: 5, messageId: 'not-a-uuid'));
+
+        self::assertTrue($result->isTerminal());
+        self::assertSame(TerminalReason::InvalidMessageId, $result->kind);
+        self::assertStringContainsString('not a valid UUID', $result->reason ?? '');
+        self::assertSame(0, $inbox->consumed);
+    }
+
     /**
      * @return IngestionInboxRepositoryInterface&object{consumed: int}
      */
@@ -158,10 +172,14 @@ final class CanonicalHotelWriterTest extends TestCase
         };
     }
 
-    private function event(int $starRating, int $schemaVersion = NormalizedHotelEvent::SCHEMA_VERSION, string $supplierHotelId = 'S1-H-000042'): NormalizedHotelEvent
-    {
+    private function event(
+        int $starRating,
+        int $schemaVersion = NormalizedHotelEvent::SCHEMA_VERSION,
+        string $supplierHotelId = 'S1-H-000042',
+        string $messageId = '01a00000-0000-7000-8000-000000000000',
+    ): NormalizedHotelEvent {
         return new NormalizedHotelEvent(
-            messageId: '01a00000-0000-7000-8000-000000000000',
+            messageId: $messageId,
             schemaVersion: $schemaVersion,
             supplierCode: 's1',
             supplierHotelId: $supplierHotelId,

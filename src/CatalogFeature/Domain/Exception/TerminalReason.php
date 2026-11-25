@@ -13,6 +13,7 @@ namespace App\CatalogFeature\Domain\Exception;
 enum TerminalReason: string
 {
     case InvalidData = 'invalid_data';
+    case InvalidMessageId = 'invalid_message_id';
     case MissingLink = 'missing_link';
     case UnsupportedSchema = 'unsupported_schema';
     case UnknownRoomType = 'unknown_room_type';
