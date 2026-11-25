@@ -8,14 +8,16 @@ use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use Symfony\Component\Messenger\MessageBusInterface;
 
 /**
- * The doctrine_transaction middleware makes the canonical write atomic: when
- * any write fails mid-handler, the inbox row and the canonical rows roll back
- * together. (Found during the RabbitMQ cleanup: the middleware was never wired
- * into the bus, so every raw-SQL statement used to auto-commit individually.)
+ * The write unit owns its transaction (Option B — explicit UnitOfWork port):
+ * when any write fails mid-writer, the inbox row and the canonical rows roll
+ * back together. (Found during the RabbitMQ cleanup: with the old middleware
+ * design the atomicity silently vanished if a handler was called outside the
+ * bus — now it is part of the writer's code.)
  *
  * The failure trigger is a genuine DB-level error (invalid UTF-8 inside the
  * photos JSONB) — a transient failure that validation cannot classify — so the
- * handler throws, the middleware rolls back, and the transport would retry.
+ * handler throws, the writer's transaction rolls back, and the transport
+ * would retry.
  */
 final class CanonicalWriteAtomicityTest extends IngestionFunctionalTestCase
 {

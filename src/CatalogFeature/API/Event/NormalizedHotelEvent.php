@@ -14,6 +14,11 @@ namespace App\CatalogFeature\API\Event;
  * rooms/amenities are deliberately NOT carried: the canonical model does not
  * use them yet. They stay in the pull-side NormalizedHotel and will be re-added
  * here when a later phase canonicalizes room types.
+ *
+ * Versioning contract: ANY change to this shape MUST bump SCHEMA_VERSION. The
+ * writer's first gate rejects mismatched versions as terminal; a shape change
+ * without a bump would instead fail deep inside the writer as a retryable
+ * TypeError on an uninitialized property (retry storm in `failed`).
  */
 final class NormalizedHotelEvent
 {
