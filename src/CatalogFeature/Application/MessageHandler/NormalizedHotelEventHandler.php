@@ -6,6 +6,7 @@ namespace App\CatalogFeature\Application\MessageHandler;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Application\CanonicalHotelWriter;
+use App\CatalogFeature\Application\CanonicalWriteResult;
 use App\CatalogFeature\Domain\Repository\IngestionFailureRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use Psr\Log\LoggerInterface;
@@ -35,13 +36,22 @@ final class NormalizedHotelEventHandler
     {
         $result = $this->writer->write($event);
 
-        if (!$result->isTerminal()) {
-            return; // success or duplicate — nothing to record
+        if ($result->isTerminal()) {
+            $this->recordTerminalFailure($event, $result);
         }
+        // success / duplicate: the writer already committed the final outcome
+        // with the gate (R3) — nothing to do here
+    }
 
-        // R3: the gate commits only together with a final outcome. It dedupes
-        // the failure record too — only the delivery that claims the gate
-        // records, so a redelivery after a committed terminal outcome no-ops.
+    /**
+     * Terminal postprocessing (R3/R4): the writer classified the outcome and
+     * did not consume the gate on this path, so the final outcome is persisted
+     * here. The gate dedupes the failure record too: only the delivery that
+     * claims the gate records, so a redelivery after a committed terminal
+     * outcome no-ops.
+     */
+    private function recordTerminalFailure(NormalizedHotelEvent $event, CanonicalWriteResult $result): void
+    {
         if (!$this->ingestionInboxRepository->tryConsume($event->messageId)) {
             return; // final outcome already recorded for this message
         }
