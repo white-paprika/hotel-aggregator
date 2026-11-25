@@ -13,6 +13,14 @@ interface SupplierHotelLinkRepositoryInterface
     public function find(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState;
 
     /**
+     * Read for the write path: locks the link row (SELECT ... FOR UPDATE) so
+     * concurrent writers of the same supplier hotel serialize on it — the
+     * second worker then sees the committed canonical_hotel_id and merges via
+     * LWW instead of onboarding a duplicate golden record.
+     */
+    public function findForUpdate(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState;
+
+    /**
      * Stage A (pull): upsert the raw snapshot, never touching the FK/match columns.
      *
      * @param array<string, mixed> $rawPayload

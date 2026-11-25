@@ -53,10 +53,15 @@ final class NormalizedHotelEventHandlerTest extends TestCase
     {
         $failures = $this->failureRepository();
         $inbox = $this->inbox(claim: true);
-        // a NEW terminal failure kind — the handler catches the marker, not
-        // each concrete type, so the taxonomy extends without changing it
+        // a NEW terminal failure kind — the writer catches \DomainException,
+        // not each concrete type, so the taxonomy extends without changes
         $links = new class implements SupplierHotelLinkRepositoryInterface {
             public function find(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
+            {
+                return null;
+            }
+
+            public function findForUpdate(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
             {
                 throw new class('Supplier zone is unknown.') extends \DomainException {};
             }
@@ -142,6 +147,11 @@ final class NormalizedHotelEventHandlerTest extends TestCase
     {
         return new class implements SupplierHotelLinkRepositoryInterface {
             public function find(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
+            {
+                return null;
+            }
+
+            public function findForUpdate(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
             {
                 return null;
             }

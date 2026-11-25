@@ -25,10 +25,26 @@ final class DoctrineSupplierHotelLinkRepository implements SupplierHotelLinkRepo
 
     public function find(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
     {
+        return $this->findState($supplierCode, $supplierHotelId, false);
+    }
+
+    public function findForUpdate(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
+    {
+        return $this->findState($supplierCode, $supplierHotelId, true);
+    }
+
+    private function findState(string $supplierCode, string $supplierHotelId, bool $forUpdate): ?SupplierHotelLinkState
+    {
+        $sql = 'SELECT canonical_hotel_id, match_method, confidence_score, is_locked, raw_payload
+                FROM supplier_hotel_links
+                WHERE supplier_code = :supplier_code AND supplier_hotel_id = :supplier_hotel_id';
+
+        if ($forUpdate) {
+            $sql .= ' FOR UPDATE';
+        }
+
         $row = $this->entityManager->getConnection()->executeQuery(
-            'SELECT canonical_hotel_id, match_method, confidence_score, is_locked, raw_payload
-             FROM supplier_hotel_links
-             WHERE supplier_code = :supplier_code AND supplier_hotel_id = :supplier_hotel_id',
+            $sql,
             [
                 'supplier_code' => $supplierCode,
                 'supplier_hotel_id' => $supplierHotelId,

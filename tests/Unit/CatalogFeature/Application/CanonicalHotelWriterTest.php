@@ -86,6 +86,11 @@ final class CanonicalHotelWriterTest extends TestCase
                 return null;
             }
 
+            public function findForUpdate(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
+            {
+                return null;
+            }
+
             public function upsertRaw(string $supplierCode, string $supplierHotelId, array $rawPayload): void
             {
             }

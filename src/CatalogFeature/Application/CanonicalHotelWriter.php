@@ -48,7 +48,7 @@ final class CanonicalHotelWriter
         // failures can throw — the result type makes the pre-write rule
         // structural (the terminal/transient boundary is the try/catch shape).
         try {
-            $link = $this->supplierHotelLinkRepository->find($event->supplierCode, $event->supplierHotelId);
+            $link = $this->supplierHotelLinkRepository->findForUpdate($event->supplierCode, $event->supplierHotelId);
             $hotel = $this->toHotel($link?->canonicalHotelId, $event);
         } catch (\DomainException $e) {
             return CanonicalWriteResult::terminal($e->getMessage());
