@@ -40,7 +40,9 @@ final class NormalizedHotelEventHandler
             $this->recordTerminalFailure($event, $result);
         }
         // success / duplicate: the writer already committed the final outcome
-        // with the gate (R3) — nothing to do here
+        // with the gate (R3) — nothing to do here.
+        // transient failures never reach this branch: they throw and are
+        // retried by the transport's retry strategy (not a value we handle)
     }
 
     /**
