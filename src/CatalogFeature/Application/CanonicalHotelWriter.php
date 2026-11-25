@@ -6,7 +6,6 @@ namespace App\CatalogFeature\Application;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Domain\Entity\CanonicalHotel;
-use App\CatalogFeature\Domain\Exception\TerminalIngestionFailureInterface;
 use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
 use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
@@ -51,7 +50,7 @@ final class CanonicalHotelWriter
         try {
             $link = $this->supplierHotelLinkRepository->find($event->supplierCode, $event->supplierHotelId);
             $hotel = $this->toHotel($link?->canonicalHotelId, $event);
-        } catch (TerminalIngestionFailureInterface $e) {
+        } catch (\DomainException $e) {
             return CanonicalWriteResult::terminal($e->getMessage());
         }
 

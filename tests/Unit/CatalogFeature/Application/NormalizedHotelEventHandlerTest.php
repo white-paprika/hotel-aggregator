@@ -7,7 +7,6 @@ namespace App\Tests\Unit\CatalogFeature\Application;
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Application\CanonicalHotelWriter;
 use App\CatalogFeature\Application\MessageHandler\NormalizedHotelEventHandler;
-use App\CatalogFeature\Domain\Exception\TerminalIngestionFailureInterface;
 use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
 use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionFailureRepositoryInterface;
@@ -59,7 +58,7 @@ final class NormalizedHotelEventHandlerTest extends TestCase
         $links = new class implements SupplierHotelLinkRepositoryInterface {
             public function find(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
             {
-                throw new class('Supplier zone is unknown.') extends \DomainException implements TerminalIngestionFailureInterface {};
+                throw new class('Supplier zone is unknown.') extends \DomainException {};
             }
 
             public function upsertRaw(string $supplierCode, string $supplierHotelId, array $rawPayload): void
