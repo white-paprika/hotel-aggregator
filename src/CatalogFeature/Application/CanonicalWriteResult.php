@@ -7,16 +7,9 @@ namespace App\CatalogFeature\Application;
 use App\CatalogFeature\Domain\Exception\TerminalReason;
 
 /**
- * Outcome of a canonical write. The classification is part of the return
- * type, not an exception taxonomy: terminal outcomes are returned as values
- * (carrying the machine-readable kind + the reason) and recorded + acked by
- * the handler; transient failures are NOT represented here — they still throw
- * and are retried by the transport's retry strategy.
- *
- * A Terminal result is produced only before any write, so the "nothing
- * half-written" guarantee is structural. Duplicate means the dedupe gate was
- * already consumed — the final outcome for this message already exists and
- * the handler must do nothing (not even a resolved-marking UPDATE).
+ * Outcome of a canonical write. Terminal outcomes are values (kind + reason),
+ * transient failures are NOT represented here — they throw and are retried by
+ * the transport. A Terminal result is produced only before any write.
  */
 final class CanonicalWriteResult
 {

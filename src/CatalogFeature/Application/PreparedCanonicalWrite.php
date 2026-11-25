@@ -8,10 +8,8 @@ use App\CatalogFeature\Domain\Entity\CanonicalHotel;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
 
 /**
- * The validated pair produced by the writer's construct-before-mutate step:
- * the locked link row plus the golden record built from the event. Produced
- * only before any write happens, so its existence guarantees nothing has been
- * half-written.
+ * The validated pair produced before any write: the locked link row plus the
+ * golden record built from the event.
  */
 final class PreparedCanonicalWrite
 {

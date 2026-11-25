@@ -16,25 +16,15 @@ use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
 
 /**
- * Single writer of canonical data (Stage B). Its contract rests on three
- * invariants:
+ * Single writer of canonical data (Stage B). Two contracts:
  *
- *  - Construct before you mutate: the golden record is fully built and
- *    validated BEFORE the first write. Data problems therefore surface as a
- *    terminal result while nothing has been written yet — there is nothing to
- *    roll back by construction, regardless of what this class grows into.
- *  - One atomic write unit: the gate + canonical rows run inside an explicit
- *    UnitOfWork transaction owned by this class — a failure there is
- *    infrastructural, rolls the whole unit back (dedupe gate included), and
- *    the transport retries the message from scratch. The atomicity is part of
- *    this code, not an ambient assumption about the caller's context.
- *  - The dedupe gate commits only together with a final outcome: success
- *    commits gate + canonical rows; a terminal outcome commits gate +
- *    failure record (see NormalizedHotelEventHandler); an infrastructural
- *    failure rolls the gate back with everything else.
+ *  - The golden record is built and validated before the first write, so a
+ *    terminal data problem leaves nothing half-written by construction.
+ *  - Gate + canonical rows run in a transaction owned HERE (explicit
+ *    UnitOfWork): an infrastructural failure rolls everything back — gate
+ *    included — and the transport retries the message from scratch.
  *
- * Terminal outcomes are returned as values (CanonicalWriteResult), transient
- * failures throw — the return type itself separates them.
+ * Terminal outcomes are returned as values; transient failures throw.
  */
 final class CanonicalHotelWriter
 {
@@ -55,23 +45,20 @@ final class CanonicalHotelWriter
             return CanonicalWriteResult::terminal($violation->kind, $violation->reason);
         }
 
-        // Construct before you mutate: prepare() can only produce a terminal
-        // RESULT, thrown as \DomainException — from the gate onwards only
-        // infrastructural failures can throw. The write unit owns its own
-        // transaction (explicit UnitOfWork, not an ambient middleware), so the
-        // FOR UPDATE lock in prepare() is always meaningful and the gate +
-        // canonical rows always commit or roll back together.
+        // prepare() throws \DomainException for terminal conditions (missing
+        // link, invalid data) — converted to a result below. Anything else that
+        // throws here is infrastructural: the transaction rolls back and the
+        // transport retries.
         try {
             return $this->unitOfWork->transactional(function () use ($event): CanonicalWriteResult {
                 $prepared = $this->prepare($event);
 
                 if (!$this->ingestionInboxRepository->tryConsume($event->messageId)) {
-                    // duplicate: the final outcome for this message already exists
-                    return CanonicalWriteResult::duplicate();
+                    return CanonicalWriteResult::duplicate(); // final outcome for this message already exists
                 }
 
                 if ($prepared->link->hasCanonical()) {
-                    $this->canonicalHotelRepository->upsertLww($prepared->hotel); // already linked: LWW apply
+                    $this->canonicalHotelRepository->upsertLww($prepared->hotel);
                 } else {
                     $this->onboard($prepared->link->rawPayload, $prepared->hotel, $event);
                 }
@@ -84,17 +71,11 @@ final class CanonicalHotelWriter
     }
 
     /**
-     * Construct-before-mutate step: read the locked link row and build the
-     * validated golden record. Returns the pair ready to write, or throws
-     * \DomainException for terminal conditions (missing link, invalid data) —
-     * the caller converts that into a terminal result.
-     *
-     * The link read takes a row lock. Without it, two concurrent deliveries
-     * for the same supplier hotel (different message ids, e.g. two pull runs
-     * consumed by different workers) could both read canonical_hotel_id = NULL
-     * and each onboard its own golden record. The lock serializes them: the
-     * second worker blocks here, then sees the committed canonical id and
-     * merges via LWW instead of duplicating.
+     * Read the link row and build the validated golden record. The read takes
+     * a row lock: without it, two concurrent deliveries for the same supplier
+     * hotel (e.g. two pull runs on different workers) could both see
+     * canonical_hotel_id = NULL and onboard two golden records — the second
+     * worker blocks here, then sees the committed id and merges via LWW.
      *
      * @throws MissingSupplierLinkException when the event arrived without a
      *                                      preceding pull (no link row, no raw snapshot)
@@ -111,9 +92,8 @@ final class CanonicalHotelWriter
     }
 
     /**
-     * 1:1 auto-onboard — a new golden record is always created together with
-     * its supplier link, as one domain-named operation (raw payload was
-     * already written by the pull).
+     * Auto-onboard: a new golden record is always created together with its
+     * supplier link. The raw snapshot was already written by the pull.
      */
     private function onboard(array $rawPayload, CanonicalHotel $hotel, NormalizedHotelEvent $event): void
     {
@@ -156,7 +136,7 @@ final class CanonicalHotelWriter
             return TerminalReason::MissingLink;
         }
 
-        return TerminalReason::InvalidData; // InvalidCanonicalHotelDataException and any future domain failure
+        return TerminalReason::InvalidData; // factory failures and any future domain failure
     }
 
     private function normalizeAddress(?string $address): ?string

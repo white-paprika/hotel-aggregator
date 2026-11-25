@@ -7,10 +7,9 @@ namespace App\CatalogFeature\Application;
 use App\CatalogFeature\Domain\Exception\TerminalReason;
 
 /**
- * A violation of the event contract, produced by the write() gates. Deliberately
- * NOT a CanonicalWriteResult: the gates only detect the violation, and the
- * writer decides how to convert it into an outcome — a gate can never produce
- * a "success", so the type cannot be mistaken for one.
+ * A violation of the event contract. Deliberately NOT a CanonicalWriteResult:
+ * a validator can never produce a "success", so the type cannot be mistaken
+ * for one; the writer converts it into a terminal outcome.
  */
 final class ContractViolation
 {

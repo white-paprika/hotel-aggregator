@@ -16,13 +16,10 @@ use Psr\Log\LoggerInterface;
 use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 
 /**
- * Stage B entry point. The writer returns a CanonicalWriteResult: terminal
- * outcomes are persisted here (gate + failure record as one atomic pair),
- * everything else is a success or duplicate. Infrastructural failures (DB
- * down, locks) throw and are retried by the transport's retry strategy — the
- * writer never returns them as values. No try/catch: classification happened
- * inside the writer; this handler only applies the outcome it receives. Each
- * atomic unit owns its transaction explicitly (UnitOfWork port).
+ * Stage B entry point. The writer returns an outcome value: terminal outcomes
+ * are persisted here (gate + failure record as one atomic pair); everything
+ * else is a success or duplicate. Infrastructural failures throw and are
+ * retried by the transport — the writer never returns them as values.
  */
 #[AsMessageHandler]
 final class NormalizedHotelEventHandler
@@ -44,20 +41,18 @@ final class NormalizedHotelEventHandler
         match ($result->outcome) {
             WriteOutcome::Terminal => $this->postProcessTerminal($event, $result),
             WriteOutcome::Succeeded => $this->postProcessSucceeded($event),
-            // Duplicate: the final outcome for this message already exists —
-            // nothing to do, by design.
+            // Duplicate: the final outcome for this message already exists — nothing to do.
             WriteOutcome::Duplicate => null,
         };
 
-        // ONE counting point: the outcome decides the metric, nothing else does.
+        // Single counting point: the outcome decides the metric.
         $this->counter->increment($this->metricFor($result));
     }
 
     /**
-     * The outcome distribution PER DELIVERY, not per unique event: a redelivery
-     * of a terminal outcome re-validates to Terminal and counts again here
-     * (the durable record itself is gate-deduped). Duplicate counts exactly the
-     * deliveries that found the gate already consumed.
+     * Counts DELIVERIES, not unique events: a redelivery of a terminal outcome
+     * re-validates to Terminal and counts again (the durable record itself is
+     * gate-deduped).
      */
     private function metricFor(CanonicalWriteResult $result): string
     {
@@ -69,16 +64,14 @@ final class NormalizedHotelEventHandler
     }
 
     /**
-     * Terminal postprocessing: the writer classified the outcome but consumed
-     * no gate on this path, so the final outcome is persisted here. The gate
-     * dedupes the failure record as well: only the delivery that claims the
-     * gate records, so a redelivery after a committed terminal outcome no-ops.
+     * Terminal postprocessing. The gate dedupes the failure record too: only
+     * the delivery that claims the gate records, so a redelivery after a
+     * committed terminal outcome no-ops.
      */
     private function postProcessTerminal(NormalizedHotelEvent $event, CanonicalWriteResult $result): void
     {
-        // The gate + failure record are one atomic pair: a redelivery after a
-        // committed terminal outcome claims the gate falsely and no-ops, and a
-        // failure to write either rolls both back for the retry.
+        // Gate + failure record are one atomic pair: a failure to write either
+        // rolls both back and the transport retries.
         $recorded = $this->unitOfWork->transactional(function () use ($event, $result): bool {
             if (!$this->ingestionInboxRepository->tryConsume($event->messageId)) {
                 return false;
@@ -95,8 +88,8 @@ final class NormalizedHotelEventHandler
             return true;
         });
 
-        // Logging stays OUTSIDE the transaction: a rollback must never leave a
-        // log line that claims something happened.
+        // Logging happens only after the transaction resolved — a rollback
+        // must never leave a log line claiming something happened.
         if ($recorded) {
             $this->integrationLogger->error('Invalid supplier data; event dropped', [
                 'supplier_id' => $event->supplierCode,
@@ -106,10 +99,9 @@ final class NormalizedHotelEventHandler
                 'reason' => $result->reason,
             ]);
         } else {
-            // The final outcome was already recorded by a previous delivery
-            // (normal redelivery). Tripwire: if a future refactor ever lets a
+            // Normal redelivery no-op. Tripwire: if a refactor ever lets a
             // terminal outcome reach here AFTER the gate was consumed in the
-            // same run, this line makes the silent drop visible in the logs.
+            // same run, this log is what makes the silent drop visible.
             $this->integrationLogger->info('Terminal outcome already recorded; redelivery no-op', [
                 'supplier_id' => $event->supplierCode,
                 'supplier_hotel_id' => $event->supplierHotelId,
@@ -120,12 +112,11 @@ final class NormalizedHotelEventHandler
     }
 
     /**
-     * Success postprocessing: the hotel is now canonical, so any previously
-     * recorded failure for it is obsolete — mark it resolved. Deliberately
-     * OUTSIDE the writer's transaction (a single autocommit UPDATE): if it
-     * fails, the redelivery returns Duplicate and skips this step, so
-     * resolution is eventual — it happens again on the next successful write
-     * for this hotel. Nothing is lost, the row is merely stale-open until then.
+     * Success postprocessing: the hotel is canonical, so any previously
+     * recorded failure for it is obsolete. Deliberately outside any
+     * transaction (single autocommit UPDATE): if it fails, the redelivery
+     * returns Duplicate and skips this step — resolution is eventual, it
+     * happens again on the next successful write for this hotel.
      */
     private function postProcessSucceeded(NormalizedHotelEvent $event): void
     {

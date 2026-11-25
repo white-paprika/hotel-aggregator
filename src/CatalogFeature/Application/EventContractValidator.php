@@ -9,9 +9,8 @@ use App\CatalogFeature\Domain\Exception\TerminalReason;
 use Symfony\Component\Uid\Uuid;
 
 /**
- * Validates the inbound event contract before the write path runs. A single
- * collaborator owns the ordered checks, so the writer stays pure orchestration
- * and a new check touches only this class.
+ * Validates the inbound event contract before the write path runs; a new
+ * check touches only this class.
  */
 final class EventContractValidator
 {
@@ -23,10 +22,9 @@ final class EventContractValidator
     }
 
     /**
-     * The message id is the identity of the whole delivery: the inbox gate and
-     * the failure record both bind it as a UUID. A malformed id would fail as
-     * a "invalid UUID" DB error and retry forever in the failed queue;
-     * classified here it is a plain terminal violation with a reason.
+     * The inbox gate and the failure record bind message_id as a UUID: a
+     * malformed id would fail as a DB error and retry forever in `failed` —
+     * classified here it is a terminal violation with a reason.
      */
     private function messageIdGate(NormalizedHotelEvent $event): ?ContractViolation
     {
@@ -41,12 +39,9 @@ final class EventContractValidator
     }
 
     /**
-     * Event contract gate: an event whose schema we don't understand must
-     * never reach the write path. This is the version-skew defense (two
-     * deployments sharing the queue): it must stay BEFORE any field access on
-     * differently-shaped messages. A shape change without a SCHEMA_VERSION
-     * bump would skip this gate and fail deeper in the writer as a retryable
-     * TypeError instead.
+     * Version-skew defense (two deployments sharing the queue). Must run
+     * BEFORE any other field access: a shape change without a SCHEMA_VERSION
+     * bump would otherwise fail deep in the writer as a retryable TypeError.
      */
     private function schemaVersionGate(NormalizedHotelEvent $event): ?ContractViolation
     {
@@ -62,10 +57,9 @@ final class EventContractValidator
     }
 
     /**
-     * The link table constrains supplier_code (8) and supplier_hotel_id (64).
-     * Without this check, oversized keys would fail as "value too long" DB
-     * errors and retry forever in the failed queue; classified here they are
-     * plain terminal data failures with a reason.
+     * The link table constrains supplier_code (8) and supplier_hotel_id (64):
+     * oversized keys would fail as "value too long" DB errors and retry
+     * forever in `failed`.
      */
     private function supplierIdentityGate(NormalizedHotelEvent $event): ?ContractViolation
     {
