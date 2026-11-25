@@ -53,8 +53,10 @@ final class CanonicalHotelWriter
         // link, invalid data) — converted to a result below. Anything else that
         // throws here is infrastructural: the transaction rolls back and the
         // transport retries.
+        $lwwInsertedFor = null; // canonical id the upsert unexpectedly recreated
+
         try {
-            return $this->unitOfWork->transactional(function () use ($event): CanonicalWriteResult {
+            $result = $this->unitOfWork->transactional(function () use ($event, &$lwwInsertedFor): CanonicalWriteResult {
                 $prepared = $this->prepare($event);
 
                 if ($this->ingestionInboxRepository->claim($event->messageId) === InboxClaimResult::AlreadyClaimed) {
@@ -65,14 +67,7 @@ final class CanonicalHotelWriter
                     $lww = $this->canonicalHotelRepository->upsertLww($prepared->hotel);
 
                     if ($lww === LwwWriteResult::Inserted) {
-                        // The link referenced a canonical row that did not exist
-                        // (the FK should make this impossible). The upsert
-                        // self-healed — log the anomaly instead of losing it.
-                        $this->integrationLogger->warning('LWW write recreated a missing canonical row', [
-                            'supplier_id' => $event->supplierCode,
-                            'supplier_hotel_id' => $event->supplierHotelId,
-                            'canonical_hotel_id' => $prepared->link->canonicalHotelId,
-                        ]);
+                        $lwwInsertedFor = $prepared->link->canonicalHotelId;
                     }
                 } else {
                     $this->onboard($prepared->link->rawPayload, $prepared->hotel, $event);
@@ -83,6 +78,19 @@ final class CanonicalHotelWriter
         } catch (\DomainException $e) {
             return CanonicalWriteResult::terminal($this->kindFor($e), $e->getMessage());
         }
+
+        // Log only after the transaction resolved. The FK makes an Inserted
+        // impossible on this branch, so this is an anomaly signal — never a
+        // claim that something happened which then rolled back.
+        if ($lwwInsertedFor !== null) {
+            $this->integrationLogger->warning('LWW write recreated a missing canonical row', [
+                'supplier_id' => $event->supplierCode,
+                'supplier_hotel_id' => $event->supplierHotelId,
+                'canonical_hotel_id' => $lwwInsertedFor,
+            ]);
+        }
+
+        return $result;
     }
 
     /**
