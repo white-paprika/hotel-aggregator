@@ -30,10 +30,9 @@ interface CanonicalHotelRepositoryInterface
     public function insert(CanonicalHotel $hotel): int;
 
     /**
-     * Atomic last-write-wins upsert of an existing golden record:
-     * applies only when the stored row is older than the given one.
-     *
-     * @return bool true when applied, false when the given snapshot was stale
+     * Atomic last-write-wins write of an existing golden record: applies only
+     * when the stored row is older than the given one; recreates the row when
+     * it is missing (self-healing totality — see LwwWriteResult).
      */
-    public function upsertLww(CanonicalHotel $hotel): bool;
+    public function upsertLww(CanonicalHotel $hotel): LwwWriteResult;
 }

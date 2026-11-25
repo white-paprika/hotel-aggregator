@@ -145,6 +145,7 @@ final class NormalizedHotelEventHandlerTest extends TestCase
             new CanonicalHotelFactory(),
             $this->unitOfWork(),
             new EventContractValidator(),
+            new NullLogger(),
         );
 
         return new NormalizedHotelEventHandler(

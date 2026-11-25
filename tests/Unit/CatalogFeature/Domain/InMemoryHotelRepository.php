@@ -6,6 +6,7 @@ namespace App\Tests\Unit\CatalogFeature\Domain;
 
 use App\CatalogFeature\Domain\Entity\CanonicalHotel;
 use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
+use App\CatalogFeature\Domain\Repository\LwwWriteResult;
 
 /**
  * In-memory fake of the repository port — lets the domain interactors be tested
@@ -54,20 +55,26 @@ final class InMemoryHotelRepository implements CanonicalHotelRepositoryInterface
         return $id;
     }
 
-    public function upsertLww(CanonicalHotel $hotel): bool
+    public function upsertLww(CanonicalHotel $hotel): LwwWriteResult
     {
         $id = $hotel->getId()->getValue();
         if ($id === null) {
-            return false;
+            return LwwWriteResult::StaleSkipped;
         }
 
         $stored = $this->hotels[$id] ?? null;
-        if ($stored !== null && $stored->getUpdatedAt() >= $hotel->getUpdatedAt()) {
-            return false; // stale snapshot
+        if ($stored === null) {
+            $this->hotels[$id] = $hotel;
+
+            return LwwWriteResult::Inserted;
+        }
+
+        if ($stored->getUpdatedAt() >= $hotel->getUpdatedAt()) {
+            return LwwWriteResult::StaleSkipped;
         }
 
         $this->hotels[$id] = $hotel;
 
-        return true;
+        return LwwWriteResult::Applied;
     }
 }

@@ -18,6 +18,8 @@ use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use App\Tests\Unit\CatalogFeature\Domain\InMemoryHotelRepository;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 
 final class CanonicalHotelWriterTest extends TestCase
 {
@@ -92,10 +94,27 @@ final class CanonicalHotelWriterTest extends TestCase
         self::assertSame(0, $inbox->consumed);
     }
 
+    public function testAlreadyLinkedBranchSelfHealsMissingCanonicalRowAndLogsTheAnomaly(): void
+    {
+        $hotels = new InMemoryHotelRepository();
+        $inbox = $this->inbox(claim: true);
+        $logger = $this->recordingLogger();
+        // the link references canonical id 1, but the row does not exist
+        $writer = $this->writer($inbox, $hotels, $this->links(new SupplierHotelLinkState(1, ['name' => 'raw'], 'auto', '1.00', false)), $logger);
+
+        $result = $writer->write($this->event(starRating: 5));
+
+        self::assertSame(WriteOutcome::Succeeded, $result->outcome);
+        self::assertNotNull($hotels->find(1)); // self-healed: the upsert recreated the row
+        self::assertNotEmpty($logger->records);
+        self::assertStringContainsString('recreated a missing canonical row', $logger->records[0][1]);
+    }
+
     private function writer(
         IngestionInboxRepositoryInterface $inbox,
         CanonicalHotelRepositoryInterface $hotels,
         SupplierHotelLinkRepositoryInterface $links,
+        ?LoggerInterface $logger = null,
     ): CanonicalHotelWriter {
         return new CanonicalHotelWriter(
             $inbox,
@@ -104,7 +123,24 @@ final class CanonicalHotelWriterTest extends TestCase
             new CanonicalHotelFactory(),
             $this->unitOfWork(),
             new EventContractValidator(),
+            $logger ?? new NullLogger(),
         );
+    }
+
+    /**
+     * @return LoggerInterface&object{records: list<array{0: mixed, 1: string}>}
+     */
+    private function recordingLogger(): LoggerInterface
+    {
+        return new class extends \Psr\Log\AbstractLogger {
+            /** @var list<array{0: mixed, 1: string}> */
+            public array $records = [];
+
+            public function log($level, $message, array $context = []): void
+            {
+                $this->records[] = [$level, $message];
+            }
+        };
     }
 
     /**

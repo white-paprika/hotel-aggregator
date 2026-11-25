@@ -6,6 +6,7 @@ namespace App\CatalogFeature\Infrastructure\Repository;
 
 use App\CatalogFeature\Domain\Entity\CanonicalHotel;
 use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
+use App\CatalogFeature\Domain\Repository\LwwWriteResult;
 use App\CatalogFeature\Infrastructure\Persistence\Doctrine\CanonicalHotelDomainMapper;
 use App\CatalogFeature\Infrastructure\Persistence\Doctrine\Entity\CanonicalHotel as HotelEntity;
 use Doctrine\DBAL\Types\Types;
@@ -71,7 +72,7 @@ final class DoctrineCanonicalHotelRepository implements CanonicalHotelRepository
         return (int) $id;
     }
 
-    public function upsertLww(CanonicalHotel $hotel): bool
+    public function upsertLww(CanonicalHotel $hotel): LwwWriteResult
     {
         $values = $this->columnValues($hotel);
         $columns = array_keys($values);
@@ -83,6 +84,7 @@ VALUES (:id, %s)
 ON CONFLICT (id) DO UPDATE SET
     %s
 WHERE canonical_hotels.updated_at < excluded.updated_at
+RETURNING (xmax = 0)::int AS inserted
 SQL,
             implode(', ', $columns),
             self::placeholders($columns),
@@ -92,8 +94,16 @@ SQL,
         $params = $values + ['id' => $hotel->getId()->getValue()];
         $types = $this->types() + ['id' => Types::BIGINT];
 
-        return $this->entityManager->getConnection()
-            ->executeStatement($sql, $params, $types) > 0;
+        $row = $this->entityManager->getConnection()
+            ->executeQuery($sql, $params, $types)
+            ->fetchAssociative();
+
+        // no RETURNING row => the WHERE guard suppressed the update: stale
+        if ($row === false) {
+            return LwwWriteResult::StaleSkipped;
+        }
+
+        return (int) $row['inserted'] === 1 ? LwwWriteResult::Inserted : LwwWriteResult::Applied;
     }
 
     /**

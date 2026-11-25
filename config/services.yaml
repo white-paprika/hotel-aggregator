@@ -80,6 +80,10 @@ services:
         arguments:
             $integrationLogger: '@monolog.logger.integration'
 
+    App\CatalogFeature\Application\CanonicalHotelWriter:
+        arguments:
+            $integrationLogger: '@monolog.logger.integration'
+
     # ---- Ingestion: raw adapter + rate-limit decorator per supplier ----------
     ingestion.source.s1:
         class: App\IngestionFeature\Infrastructure\Adapter\Supplier1JsonlAdapter

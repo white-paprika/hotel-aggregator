@@ -13,8 +13,10 @@ use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
 use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\InboxClaimResult;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
+use App\CatalogFeature\Domain\Repository\LwwWriteResult;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
+use Psr\Log\LoggerInterface;
 
 /**
  * Single writer of canonical data (Stage B). Two contracts:
@@ -36,6 +38,7 @@ final class CanonicalHotelWriter
         private readonly CanonicalHotelFactory $factory,
         private readonly UnitOfWorkInterface $unitOfWork,
         private readonly EventContractValidator $eventContractValidator,
+        private readonly LoggerInterface $integrationLogger,
     ) {
     }
 
@@ -59,7 +62,18 @@ final class CanonicalHotelWriter
                 }
 
                 if ($prepared->link->hasCanonical()) {
-                    $this->canonicalHotelRepository->upsertLww($prepared->hotel);
+                    $lww = $this->canonicalHotelRepository->upsertLww($prepared->hotel);
+
+                    if ($lww === LwwWriteResult::Inserted) {
+                        // The link referenced a canonical row that did not exist
+                        // (the FK should make this impossible). The upsert
+                        // self-healed — log the anomaly instead of losing it.
+                        $this->integrationLogger->warning('LWW write recreated a missing canonical row', [
+                            'supplier_id' => $event->supplierCode,
+                            'supplier_hotel_id' => $event->supplierHotelId,
+                            'canonical_hotel_id' => $prepared->link->canonicalHotelId,
+                        ]);
+                    }
                 } else {
                     $this->onboard($prepared->link->rawPayload, $prepared->hotel, $event);
                 }
