@@ -13,12 +13,12 @@ use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
  */
 final class DeterministicHotelMatcher implements HotelMatcher
 {
-    public function __construct(private readonly SupplierHotelLinkRepositoryInterface $links)
+    public function __construct(private readonly SupplierHotelLinkRepositoryInterface $supplierHotelLinkRepository)
     {
     }
 
     public function match(string $supplierCode, string $supplierHotelId): ?int
     {
-        return $this->links->find($supplierCode, $supplierHotelId)?->canonicalHotelId;
+        return $this->supplierHotelLinkRepository->find($supplierCode, $supplierHotelId)?->canonicalHotelId;
     }
 }

@@ -22,7 +22,7 @@ final class IngestSupplier
 {
     public function __construct(
         private readonly UnitOfWorkInterface $unitOfWork,
-        private readonly SupplierHotelLinkRepositoryInterface $links,
+        private readonly SupplierHotelLinkRepositoryInterface $supplierHotelLinkRepository,
         private readonly OutboxRepositoryInterface $outbox,
     ) {
     }
@@ -36,7 +36,7 @@ final class IngestSupplier
                 $event = $this->toEvent($hotel);
 
                 $this->unitOfWork->transactional(function () use ($hotel, $event): void {
-                    $this->links->upsertRaw(
+                    $this->supplierHotelLinkRepository->upsertRaw(
                         $hotel->supplierCode,
                         $hotel->supplierHotelId,
                         $hotel->rawPayload,

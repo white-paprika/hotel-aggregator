@@ -14,13 +14,13 @@ use App\CatalogFeature\Domain\Repository\SupplierRoomTypeLinkRepositoryInterface
  */
 final class DeclaredVocabularyRoomTypeMatcher implements RoomTypeMatcher
 {
-    public function __construct(private readonly SupplierRoomTypeLinkRepositoryInterface $links)
+    public function __construct(private readonly SupplierRoomTypeLinkRepositoryInterface $supplierRoomTypeLinkRepository)
     {
     }
 
     public function match(string $supplierCode, string $roomTypeName): int
     {
-        $canonicalId = $this->links->find($supplierCode, $roomTypeName);
+        $canonicalId = $this->supplierRoomTypeLinkRepository->find($supplierCode, $roomTypeName);
 
         if ($canonicalId === null) {
             throw new UnknownRoomTypeException($supplierCode, $roomTypeName);
