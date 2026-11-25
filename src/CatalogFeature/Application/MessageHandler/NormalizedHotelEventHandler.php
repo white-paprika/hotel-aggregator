@@ -42,27 +42,24 @@ final class NormalizedHotelEventHandler
         $result = $this->writer->write($event);
 
         match ($result->outcome) {
-            WriteOutcome::Terminal => $this->recordTerminalFailure($event, $result),
-            WriteOutcome::Succeeded => $this->resolveOpenFailures($event),
+            WriteOutcome::Terminal => $this->postProcessTerminal($event, $result),
+            WriteOutcome::Succeeded => $this->postProcessSucceeded($event),
             // Duplicate: the final outcome for this message already exists —
-            // zero follow-up work (no resolved-marking UPDATE, no resolution
-            // retry on the hot path).
-            WriteOutcome::Duplicate => $this->counter->increment('ingestion.write.duplicate'),
+            // nothing to do, by design.
+            WriteOutcome::Duplicate => null,
         };
+
+        // ONE counting point: the outcome decides the metric, nothing else does.
+        $this->counter->increment($this->metricFor($result));
     }
 
-    /**
-     * Success follow-up: the hotel is now canonical, so any previously recorded
-     * failure for it is obsolete — mark it resolved. Deliberately OUTSIDE the
-     * writer's transaction (a single autocommit UPDATE): if it fails, the
-     * redelivery returns Duplicate and skips this step, so resolution is
-     * eventual — it happens again on the next successful write for this hotel.
-     * Nothing is lost, the row is merely stale-open until then.
-     */
-    private function resolveOpenFailures(NormalizedHotelEvent $event): void
+    private function metricFor(CanonicalWriteResult $result): string
     {
-        $this->ingestionFailureRepository->markResolved($event->supplierCode, $event->supplierHotelId);
-        $this->counter->increment('ingestion.write.succeeded');
+        return match ($result->outcome) {
+            WriteOutcome::Succeeded => 'ingestion.write.succeeded',
+            WriteOutcome::Duplicate => 'ingestion.write.duplicate',
+            WriteOutcome::Terminal => 'ingestion.write.terminal.' . $result->kind->value,
+        };
     }
 
     /**
@@ -71,7 +68,7 @@ final class NormalizedHotelEventHandler
      * dedupes the failure record as well: only the delivery that claims the
      * gate records, so a redelivery after a committed terminal outcome no-ops.
      */
-    private function recordTerminalFailure(NormalizedHotelEvent $event, CanonicalWriteResult $result): void
+    private function postProcessTerminal(NormalizedHotelEvent $event, CanonicalWriteResult $result): void
     {
         // The gate + failure record are one atomic pair: a redelivery after a
         // committed terminal outcome claims the gate falsely and no-ops, and a
@@ -108,7 +105,18 @@ final class NormalizedHotelEventHandler
             'outcome' => $result->kind->value,
             'reason' => $result->reason,
         ]);
+    }
 
-        $this->counter->increment('ingestion.write.terminal.' . $result->kind->value);
+    /**
+     * Success postprocessing: the hotel is now canonical, so any previously
+     * recorded failure for it is obsolete — mark it resolved. Deliberately
+     * OUTSIDE the writer's transaction (a single autocommit UPDATE): if it
+     * fails, the redelivery returns Duplicate and skips this step, so
+     * resolution is eventual — it happens again on the next successful write
+     * for this hotel. Nothing is lost, the row is merely stale-open until then.
+     */
+    private function postProcessSucceeded(NormalizedHotelEvent $event): void
+    {
+        $this->ingestionFailureRepository->markResolved($event->supplierCode, $event->supplierHotelId);
     }
 }

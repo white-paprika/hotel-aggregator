@@ -6,6 +6,7 @@ namespace App\Tests\Unit\CatalogFeature\Application;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Application\CanonicalHotelWriter;
+use App\CatalogFeature\Application\EventContractValidator;
 use App\CatalogFeature\Application\MessageHandler\NormalizedHotelEventHandler;
 use App\CatalogFeature\Domain\Exception\TerminalReason;
 use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
@@ -142,6 +143,7 @@ final class NormalizedHotelEventHandlerTest extends TestCase
             $links,
             new CanonicalHotelFactory(),
             $this->unitOfWork(),
+            new EventContractValidator(),
         );
 
         return new NormalizedHotelEventHandler(

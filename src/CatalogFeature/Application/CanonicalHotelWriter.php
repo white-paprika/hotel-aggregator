@@ -14,7 +14,6 @@ use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
-use Symfony\Component\Uid\Uuid;
 
 /**
  * Single writer of canonical data (Stage B). Its contract rests on three
@@ -39,26 +38,19 @@ use Symfony\Component\Uid\Uuid;
  */
 final class CanonicalHotelWriter
 {
-    /** @var list<\Closure(NormalizedHotelEvent): ?ContractViolation> */
-    private readonly array $gates;
-
     public function __construct(
         private readonly IngestionInboxRepositoryInterface $ingestionInboxRepository,
         private readonly CanonicalHotelRepositoryInterface $canonicalHotelRepository,
         private readonly SupplierHotelLinkRepositoryInterface $supplierHotelLinkRepository,
         private readonly CanonicalHotelFactory $factory,
         private readonly UnitOfWorkInterface $unitOfWork,
+        private readonly EventContractValidator $eventContractValidator,
     ) {
-        $this->gates = [
-            $this->messageIdGate(...),
-            $this->schemaVersionGate(...),
-            $this->supplierIdentityGate(...),
-        ];
     }
 
     public function write(NormalizedHotelEvent $event): CanonicalWriteResult
     {
-        $violation = $this->contractViolation($event);
+        $violation = $this->eventContractValidator->violation($event);
         if ($violation !== null) {
             return CanonicalWriteResult::terminal($violation->kind, $violation->reason);
         }
@@ -116,89 +108,6 @@ final class CanonicalHotelWriter
         }
 
         return new PreparedCanonicalWrite($link, $this->toHotel($link->canonicalHotelId, $event));
-    }
-
-    /**
-     * Runs the event-contract gates in order and returns the first violation.
-     * The gates are first-class callables bound once in the constructor (a
-     * high-RPS write must not allocate closures per message). Adding a check
-     * means adding one gate to the list — the write path never changes shape.
-     */
-    private function contractViolation(NormalizedHotelEvent $event): ?ContractViolation
-    {
-        foreach ($this->gates as $gate) {
-            $violation = $gate($event);
-            if ($violation !== null) {
-                return $violation;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * The message id is the identity of the whole delivery: the inbox gate and
-     * the failure record both bind it as a UUID. A malformed id would fail as
-     * a "invalid UUID" DB error and retry forever in the failed queue;
-     * classified here it is a plain terminal violation with a reason.
-     */
-    private function messageIdGate(NormalizedHotelEvent $event): ?ContractViolation
-    {
-        if (!Uuid::isValid($event->messageId)) {
-            return new ContractViolation(TerminalReason::InvalidMessageId, sprintf(
-                'Message id "%s" is not a valid UUID.',
-                $event->messageId,
-            ));
-        }
-
-        return null;
-    }
-
-    /**
-     * Event contract gate: an event whose schema we don't understand must
-     * never reach the write path. This is the version-skew defense (two
-     * deployments sharing the queue): it must stay BEFORE prepare(), which
-     * touches fields a differently-shaped message may not have. A shape change
-     * without a SCHEMA_VERSION bump would skip this gate and fail deeper in
-     * prepare() as a retryable TypeError instead.
-     */
-    private function schemaVersionGate(NormalizedHotelEvent $event): ?ContractViolation
-    {
-        if ($event->schemaVersion !== NormalizedHotelEvent::SCHEMA_VERSION) {
-            return new ContractViolation(TerminalReason::UnsupportedSchema, sprintf(
-                'Unsupported event schema version %d (expected %d).',
-                $event->schemaVersion,
-                NormalizedHotelEvent::SCHEMA_VERSION,
-            ));
-        }
-
-        return null;
-    }
-
-    /**
-     * The link table constrains supplier_code (8) and supplier_hotel_id (64).
-     * Without this check, oversized keys would fail as "value too long" DB
-     * errors and retry forever in the failed queue; classified here they are
-     * plain terminal data failures with a reason.
-     */
-    private function supplierIdentityGate(NormalizedHotelEvent $event): ?ContractViolation
-    {
-        $oversized = [];
-        if (mb_strlen($event->supplierCode) > 8) {
-            $oversized[] = sprintf('supplier_code "%s" (> 8 chars)', $event->supplierCode);
-        }
-        if (mb_strlen($event->supplierHotelId) > 64) {
-            $oversized[] = 'supplier_hotel_id (> 64 chars)';
-        }
-
-        if ($oversized === []) {
-            return null;
-        }
-
-        return new ContractViolation(TerminalReason::InvalidData, sprintf(
-            'Supplier identity exceeds column bounds: %s.',
-            implode(', ', $oversized),
-        ));
     }
 
     /**
