@@ -2,7 +2,7 @@ FROM dunglas/frankenphp:1-php8.3
 
 WORKDIR /app
 
-RUN install-php-extensions pdo_pgsql intl amqp @composer
+RUN install-php-extensions pdo_pgsql intl amqp pcntl @composer
 
 COPY composer.json composer.lock ./
 RUN composer install --no-dev --no-interaction --prefer-dist --no-scripts
