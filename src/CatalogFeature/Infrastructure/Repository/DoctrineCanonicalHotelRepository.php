@@ -23,17 +23,6 @@ final class DoctrineCanonicalHotelRepository implements CanonicalHotelRepository
     ) {
     }
 
-    public function ping(): bool
-    {
-        try {
-            $this->entityManager->getConnection()->executeQuery('SELECT 1');
-
-            return true;
-        } catch (\Throwable) {
-            return false;
-        }
-    }
-
     public function find(int $id): ?CanonicalHotel
     {
         $entity = $this->entityManager->find(HotelEntity::class, $id);

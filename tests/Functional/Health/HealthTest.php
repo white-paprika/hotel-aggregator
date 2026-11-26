@@ -16,7 +16,7 @@ final class HealthTest extends WebTestCase
         self::assertResponseIsSuccessful();
         self::assertResponseStatusCodeSame(200);
         self::assertJsonStringEqualsJsonString(
-            '{"status":"ok","checks":{"db":"ok"}}',
+            '{"status":"ok","checks":[{"name":"db","status":"ok","detail":null}]}',
             $client->getResponse()->getContent(),
         );
     }

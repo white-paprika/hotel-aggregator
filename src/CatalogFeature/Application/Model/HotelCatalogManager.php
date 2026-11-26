@@ -6,7 +6,6 @@ namespace App\CatalogFeature\Application\Model;
 
 use App\CatalogFeature\Domain\Entity\CanonicalHotel;
 use App\CatalogFeature\Domain\Entity\Hotel;
-use App\CatalogFeature\Domain\Interactor\CatalogHealthInteractor;
 use App\CatalogFeature\Domain\Interactor\ListHotelsByCityInteractor;
 
 /**
@@ -16,14 +15,8 @@ use App\CatalogFeature\Domain\Interactor\ListHotelsByCityInteractor;
 final class HotelCatalogManager
 {
     public function __construct(
-        private readonly CatalogHealthInteractor $healthInteractor,
         private readonly ListHotelsByCityInteractor $listHotelsInteractor,
     ) {
-    }
-
-    public function ping(): bool
-    {
-        return $this->healthInteractor->check();
     }
 
     /**

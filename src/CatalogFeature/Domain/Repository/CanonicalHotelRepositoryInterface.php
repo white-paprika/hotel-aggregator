@@ -12,11 +12,6 @@ use App\CatalogFeature\Domain\Entity\CanonicalHotel;
  */
 interface CanonicalHotelRepositoryInterface
 {
-    /**
-     * Bare connectivity probe (no schema required).
-     */
-    public function ping(): bool;
-
     public function find(int $id): ?CanonicalHotel;
 
     /**

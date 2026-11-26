@@ -19,19 +19,12 @@ final class InMemoryHotelRepository implements CanonicalHotelRepositoryInterface
 
     private int $nextId = 1;
 
-    public function __construct(
-        private readonly bool $pingResult = true,
-        CanonicalHotel ...$hotels,
-    ) {
+    public function __construct(CanonicalHotel ...$hotels)
+    {
         foreach ($hotels as $hotel) {
             $id = $hotel->getId()->getValue() ?? $this->nextId++;
             $this->hotels[$id] = $hotel;
         }
-    }
-
-    public function ping(): bool
-    {
-        return $this->pingResult;
     }
 
     public function find(int $id): ?CanonicalHotel

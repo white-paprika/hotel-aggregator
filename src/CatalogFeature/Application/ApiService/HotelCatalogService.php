@@ -21,11 +21,6 @@ final class HotelCatalogService implements HotelCatalogInterface
     ) {
     }
 
-    public function ping(): bool
-    {
-        return $this->manager->ping();
-    }
-
     public function listByCity(string $city): array
     {
         $hotels = $this->manager->listByCity($city);

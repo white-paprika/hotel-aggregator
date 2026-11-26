@@ -13,11 +13,6 @@ use App\CatalogFeature\API\DTO\HotelDto;
 interface HotelCatalogInterface
 {
     /**
-     * Bare store connectivity check.
-     */
-    public function ping(): bool;
-
-    /**
      * List canonical hotels by city (FR-1).
      *
      * @return HotelDto[]
