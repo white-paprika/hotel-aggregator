@@ -29,13 +29,13 @@ use Symfony\Component\Messenger\Transport\Sender\SenderInterface;
 final class OutboxRelay
 {
     public function __construct(
-        private readonly UnitOfWorkInterface $unitOfWork,
-        private readonly OutboxRepositoryInterface $outbox,
-        private readonly SenderInterface $sender,
-        private readonly LoggerInterface $integrationLogger,
-        private readonly int $claimExpirySeconds,
-        private readonly int $renewalEveryMessages,
-        private readonly float $renewalIntervalSeconds,
+        private readonly UnitOfWorkInterface       $unitOfWork,
+        private readonly OutboxRepositoryInterface $outboxRepository,
+        private readonly SenderInterface           $sender,
+        private readonly LoggerInterface           $integrationLogger,
+        private readonly int                       $claimExpirySeconds,
+        private readonly int                       $renewalEveryMessages,
+        private readonly float                     $renewalIntervalSeconds,
     ) {
     }
 
@@ -67,7 +67,7 @@ final class OutboxRelay
         $publishedIds = [];
 
         foreach ($items as $item) {
-            $lease->advance();
+            $lease->removePending($item->id);
             $outcome = $this->publishOne($item);
 
             // fail-fast: the row (and the rest) stay leased — the expiry
@@ -86,13 +86,15 @@ final class OutboxRelay
             // Lease renewal — insurance for a slow-but-healthy broker; a
             // failed renewal just lets the lease expire (overlap re-publish →
             // duplicates absorbed by the inbox)
-            if ($lease->recordSuccessfulSend()) {
-                $this->outbox->renewClaim($lease->pendingIds());
+            $lease->recordSuccessfulSend();
+            if ($lease->isRenewalDue()) {
+                $this->outboxRepository->renewClaim($lease->pendingIds());
+                $lease->markRenewed();
             }
         }
 
         if ($publishedIds !== []) {
-            $this->outbox->markPublished($publishedIds);
+            $this->outboxRepository->markPublished($publishedIds);
         }
 
         return count($items);
@@ -101,7 +103,7 @@ final class OutboxRelay
     private function claim(int $limit): array
     {
         return $this->unitOfWork->transactional(
-            fn (): array => $this->outbox->claimLocked($limit, $this->claimExpirySeconds),
+            fn (): array => $this->outboxRepository->claimLocked($limit, $this->claimExpirySeconds),
         );
     }
 

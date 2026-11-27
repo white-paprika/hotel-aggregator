@@ -15,7 +15,7 @@ final class BatchLease
     /** @var list<string> */
     private array $pending;
 
-    private int $messagesSinceRenewal = 0;
+    private int $sendsSinceRenewal = 0;
 
     private float $renewAt;
 
@@ -32,28 +32,42 @@ final class BatchLease
     }
 
     /**
-     * One id is about to be attempted — it leaves the "not yet attempted" set,
-     * which is exactly the set a renewal must re-lease.
+     * The id was attempted — remove exactly this id from the not-yet-attempted
+     * set (the set a renewal re-leases). Id-based, so the lease can never
+     * drift from the loop's iteration order.
      */
-    public function advance(): void
+    public function removePending(string $id): void
     {
-        array_shift($this->pending);
+        $this->pending = array_values(array_filter(
+            $this->pending,
+            static fn (string $pendingId): bool => $pendingId !== $id,
+        ));
     }
 
     /**
-     * Records a successful send; returns true when the lease should be renewed
-     * now (message threshold reached or interval elapsed) and resets the cadence.
+     * A send succeeded — feed the renewal cadence.
      */
-    public function recordSuccessfulSend(): bool
+    public function recordSuccessfulSend(): void
     {
-        if (++$this->messagesSinceRenewal < $this->renewEveryMessages && microtime(true) < $this->renewAt) {
-            return false;
-        }
+        ++$this->sendsSinceRenewal;
+    }
 
-        $this->messagesSinceRenewal = 0;
+    /**
+     * Has the message threshold or the interval been reached since the last
+     * renewal? Pure check — does not change state.
+     */
+    public function isRenewalDue(): bool
+    {
+        return $this->sendsSinceRenewal >= $this->renewEveryMessages || microtime(true) >= $this->renewAt;
+    }
+
+    /**
+     * The caller renewed the lease — restart the cadence.
+     */
+    public function markRenewed(): void
+    {
+        $this->sendsSinceRenewal = 0;
         $this->renewAt = microtime(true) + $this->renewIntervalSeconds;
-
-        return true;
     }
 
     /**
