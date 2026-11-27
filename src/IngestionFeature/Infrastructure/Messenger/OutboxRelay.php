@@ -64,7 +64,7 @@ final class OutboxRelay
             $this->renewalIntervalSeconds,
         );
 
-        $marked = [];
+        $publishedIds = [];
 
         foreach ($items as $item) {
             $lease->advance();
@@ -77,11 +77,11 @@ final class OutboxRelay
             }
 
             if ($outcome === PublishOutcome::Dropped) {
-                $marked[] = $item->id;
+                $publishedIds[] = $item->id;
                 continue;
             }
 
-            $marked[] = $item->id;
+            $publishedIds[] = $item->id;
 
             // Lease renewal — insurance for a slow-but-healthy broker; a
             // failed renewal just lets the lease expire (overlap re-publish →
@@ -91,8 +91,8 @@ final class OutboxRelay
             }
         }
 
-        if ($marked !== []) {
-            $this->outbox->markPublished($marked);
+        if ($publishedIds !== []) {
+            $this->outbox->markPublished($publishedIds);
         }
 
         return count($items);
