@@ -86,6 +86,8 @@ services:
             $batchSize: '%env(int:RELAY_BATCH_SIZE)%'
             $claimExpirySeconds: '%env(int:RELAY_CLAIM_EXPIRY_SECONDS)%'
             $renewalIntervalSeconds: '%env(float:RELAY_RENEWAL_INTERVAL_SECONDS)%'
+            $connectTimeoutSeconds: '%env(int:MESSENGER_CONNECT_TIMEOUT)%'
+            $writeTimeoutSeconds: '%env(int:MESSENGER_WRITE_TIMEOUT)%'
 
     App\IngestionFeature\Application\SupplierCatalogSources:
         arguments:

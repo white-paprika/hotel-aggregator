@@ -34,12 +34,6 @@ final class IngestionRelayCommand extends Command
 
     private const IDLE_MICROSECONDS = 1_000_000;
 
-    /**
-     * Conservative per-send worst case for the lease-gap guard: the DSN
-     * connect_timeout (2s) + write_timeout (2s) of the AMQP transport.
-     */
-    private const SEND_WORST_CASE_SECONDS = 4;
-
     private bool $shouldStop = false;
 
     public function __construct(
@@ -47,6 +41,8 @@ final class IngestionRelayCommand extends Command
         private readonly int $batchSize,
         private readonly int $claimExpirySeconds,
         private readonly float $renewalIntervalSeconds,
+        private readonly int $connectTimeoutSeconds,
+        private readonly int $writeTimeoutSeconds,
     ) {
         parent::__construct();
     }
@@ -80,16 +76,22 @@ final class IngestionRelayCommand extends Command
      * config violates it, a row could expire while still being published —
      * another relay would re-claim and double-send (absorbed by the inbox, but
      * still a config bug worth making visible).
+     *
+     * The per-send worst case is connect_timeout + write_timeout of the AMQP
+     * transport — injected from MESSENGER_CONNECT_TIMEOUT /
+     * MESSENGER_WRITE_TIMEOUT, the SAME env vars the compose DSNs interpolate,
+     * so this guard can never drift from the real transport config.
      */
     private function guardLeaseInvariant(OutputInterface $output): void
     {
-        $worstGap = (int) ceil($this->renewalIntervalSeconds) + self::SEND_WORST_CASE_SECONDS;
+        $sendWorstCaseSeconds = $this->connectTimeoutSeconds + $this->writeTimeoutSeconds;
+        $worstGap = (int) ceil($this->renewalIntervalSeconds) + $sendWorstCaseSeconds;
 
         if ($worstGap >= $this->claimExpirySeconds) {
             $output->writeln(sprintf(
                 '<error>Lease invariant violated: renewal_interval (%ds) + send worst case (%ds) >= claim_expiry (%ds). A lease can expire mid-batch.</error>',
                 (int) $this->renewalIntervalSeconds,
-                self::SEND_WORST_CASE_SECONDS,
+                $sendWorstCaseSeconds,
                 $this->claimExpirySeconds,
             ));
         }
