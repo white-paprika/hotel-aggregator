@@ -64,9 +64,9 @@ final class IngestionRelayCommand extends Command
         $output->writeln(self::STARTED_MARKER, OutputInterface::VERBOSITY_VERBOSE);
 
         while (!$this->shouldStop) {
-            $claimed = $this->relay->drain($this->batchSize);
+            $processed = $this->relay->drain($this->batchSize);
 
-            if ($claimed === 0) {
+            if ($processed === 0) {
                 usleep(self::IDLE_MICROSECONDS);
             }
         }
