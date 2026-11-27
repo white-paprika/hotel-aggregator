@@ -16,13 +16,12 @@ use Symfony\Component\Messenger\Transport\Sender\SenderInterface;
  * Transport adapter: outbox rows → the broker. Three phases, no network call
  * inside a database transaction:
  *
- *   tx1  claim (unclaimed or lease-expired) + lease stamp → commit
- *   loop publish each message (lease renewed mid-batch so a slow-but-healthy
- *        broker cannot outlive its own lease); failures are fail-fast and
- *        leave the rows leased for the expiry reclaim
- *   tx2  mark published — ONLY the ids that were actually sent or dropped
- *        as corrupt (never blind batch marking: an unproven send must stay
- *        reclaimable)
+ *   claim  (unclaimed or lease-expired rows + lease stamp, short transaction)
+ *   publish each message outside any transaction (lease renewed mid-batch so
+ *          a slow-but-healthy broker cannot outlive its own lease; a failed
+ *          send is fail-fast and leaves the rows leased for the expiry reclaim)
+ *   mark   ONLY the ids that were actually sent or dropped as corrupt — an
+ *          unproven send must stay reclaimable
  *
  * Publish is at-least-once: anything re-sent after a crash or a lease expiry
  * is a duplicate the consumer's inbox gate absorbs.
@@ -43,7 +42,7 @@ final class OutboxRelay
     public function drain(int $limit): int
     {
         try {
-            return $this->doDrain($limit);
+            return $this->drainBatch($limit);
         } catch (\Throwable $e) {
             // DB failure in claim/renew/mark — nothing is lost: rows stay
             // pending or leased and are picked up again
@@ -55,64 +54,40 @@ final class OutboxRelay
         }
     }
 
-    private function doDrain(int $limit): int
+    private function drainBatch(int $limit): int
     {
-        $items = $this->unitOfWork->transactional(
-            fn (): array => $this->outbox->claimLocked($limit, $this->claimExpirySeconds),
+        $items = $this->claim($limit);
+
+        $lease = new BatchLease(
+            array_map(static fn (OutboxItem $item): string => $item->id, $items),
+            $this->renewalEveryMessages,
+            $this->renewalIntervalSeconds,
         );
 
         $marked = [];
-        $pending = array_map(static fn (OutboxItem $item): string => $item->id, $items);
-        $sinceRenewal = 0;
-        $renewAt = microtime(true) + $this->renewalIntervalSeconds;
 
         foreach ($items as $item) {
-            array_shift($pending);
+            $lease->advance();
+            $outcome = $this->publishOne($item);
 
-            try {
-                $message = $this->decode($item->payload);
-            } catch (\Throwable $e) {
-                $this->integrationLogger->error('Outbox payload cannot be decoded; dropping', [
-                    'outcome' => 'invalid_outbox_payload',
-                    'outbox_id' => $item->id,
-                    'reason' => $e->getMessage(),
-                ]);
-                $marked[] = $item->id;
-                continue;
-            }
-
-            if (!$message instanceof NormalizedHotelEvent) {
-                // our own payload is corrupt — never retryable, drop it with a signal
-                $this->integrationLogger->error('Outbox payload is not a NormalizedHotelEvent; dropping', [
-                    'outcome' => 'invalid_outbox_payload',
-                    'outbox_id' => $item->id,
-                ]);
-                $marked[] = $item->id;
-                continue;
-            }
-
-            try {
-                $this->sender->send(new Envelope($message));
-            } catch (\Throwable $e) {
-                // fail-fast: this row and the rest stay leased; the expiry
-                // reclaim picks them up later
-                $this->integrationLogger->error('Relay publish failed; row stays claimed', [
-                    'outbox_id' => $item->id,
-                    'reason' => $e->getMessage(),
-                ]);
+            // fail-fast: the row (and the rest) stay leased — the expiry
+            // reclaim picks them up later
+            if ($outcome === PublishOutcome::Failed) {
                 break;
+            }
+
+            if ($outcome === PublishOutcome::Dropped) {
+                $marked[] = $item->id;
+                continue;
             }
 
             $marked[] = $item->id;
 
-            // Lease renewal — insurance for a slow-but-healthy broker; in
-            // normal operation a batch finishes far below the thresholds and
-            // this never fires. A failed renewal just lets the lease expire
-            // (overlap re-publish → duplicates absorbed by the inbox).
-            if (++$sinceRenewal >= $this->renewalEveryMessages || microtime(true) >= $renewAt) {
-                $this->outbox->renewClaim($pending);
-                $sinceRenewal = 0;
-                $renewAt = microtime(true) + $this->renewalIntervalSeconds;
+            // Lease renewal — insurance for a slow-but-healthy broker; a
+            // failed renewal just lets the lease expire (overlap re-publish →
+            // duplicates absorbed by the inbox)
+            if ($lease->recordSuccessfulSend()) {
+                $this->outbox->renewClaim($lease->pendingIds());
             }
         }
 
@@ -121,6 +96,57 @@ final class OutboxRelay
         }
 
         return count($items);
+    }
+
+    private function claim(int $limit): array
+    {
+        return $this->unitOfWork->transactional(
+            fn (): array => $this->outbox->claimLocked($limit, $this->claimExpirySeconds),
+        );
+    }
+
+    private function publishOne(OutboxItem $item): PublishOutcome
+    {
+        try {
+            $message = $this->decode($item->payload);
+        } catch (\Throwable $e) {
+            $this->drop($item, 'cannot be decoded', $e->getMessage());
+
+            return PublishOutcome::Dropped;
+        }
+
+        if (!$message instanceof NormalizedHotelEvent) {
+            $this->drop($item, 'is not a NormalizedHotelEvent');
+
+            return PublishOutcome::Dropped;
+        }
+
+        try {
+            $this->sender->send(new Envelope($message));
+        } catch (\Throwable $e) {
+            $this->integrationLogger->error('Relay publish failed; row stays claimed', [
+                'outbox_id' => $item->id,
+                'reason' => $e->getMessage(),
+            ]);
+
+            return PublishOutcome::Failed;
+        }
+
+        return PublishOutcome::Sent;
+    }
+
+    /**
+     * Our own payload is corrupt — never retryable: signal it and treat the
+     * row as done (marked, not sent).
+     */
+    private function drop(OutboxItem $item, string $problem, ?string $reason = null): void
+    {
+        $this->integrationLogger->error('Outbox payload dropped', [
+            'outcome' => 'invalid_outbox_payload',
+            'outbox_id' => $item->id,
+            'problem' => $problem,
+            'reason' => $reason,
+        ]);
     }
 
     private function decode(string $payload): mixed
