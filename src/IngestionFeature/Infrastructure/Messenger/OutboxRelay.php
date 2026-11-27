@@ -34,7 +34,6 @@ final class OutboxRelay
         private readonly SenderInterface           $sender,
         private readonly LoggerInterface           $integrationLogger,
         private readonly int                       $claimExpirySeconds,
-        private readonly int                       $renewalEveryMessages,
         private readonly float                     $renewalIntervalSeconds,
     ) {
     }
@@ -60,7 +59,6 @@ final class OutboxRelay
 
         $lease = new BatchLease(
             array_map(static fn (OutboxItem $item): string => $item->id, $items),
-            $this->renewalEveryMessages,
             $this->renewalIntervalSeconds,
         );
 
@@ -86,7 +84,6 @@ final class OutboxRelay
             // Lease renewal — insurance for a slow-but-healthy broker; a
             // failed renewal just lets the lease expire (overlap re-publish →
             // duplicates absorbed by the inbox)
-            $lease->recordSuccessfulSend();
             if ($lease->isRenewalDue()) {
                 $this->outboxRepository->renewClaim($lease->pendingIds());
                 $lease->markRenewed();

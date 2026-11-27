@@ -9,31 +9,23 @@ use PHPUnit\Framework\TestCase;
 
 final class BatchLeaseTest extends TestCase
 {
-    public function testRenewalFiresAtTheMessageThresholdAndResetsOnMarkRenewed(): void
+    public function testRenewalFiresAtTheTimeThresholdAndResetsOnMarkRenewed(): void
     {
-        $lease = new BatchLease(['a', 'b', 'c', 'd'], renewEveryMessages: 3, renewIntervalSeconds: 3600.0);
+        $lease = new BatchLease(['a', 'b', 'c'], renewIntervalSeconds: 0.1);
 
-        $lease->recordSuccessfulSend();
-        self::assertFalse($lease->isRenewalDue());
-        $lease->recordSuccessfulSend();
         self::assertFalse($lease->isRenewalDue());
 
-        $lease->recordSuccessfulSend();
+        usleep(120_000); // past the 0.1s interval
+
         self::assertTrue($lease->isRenewalDue());
 
         $lease->markRenewed();
-        self::assertFalse($lease->isRenewalDue()); // counter reset
-
-        $lease->recordSuccessfulSend();
-        $lease->recordSuccessfulSend();
-        self::assertFalse($lease->isRenewalDue());
-        $lease->recordSuccessfulSend();
-        self::assertTrue($lease->isRenewalDue());
+        self::assertFalse($lease->isRenewalDue()); // clock reset
     }
 
     public function testRemovePendingDropsExactlyTheGivenId(): void
     {
-        $lease = new BatchLease(['a', 'b', 'c'], 50, 3600.0);
+        $lease = new BatchLease(['a', 'b', 'c'], 3600.0);
 
         $lease->removePending('b');
 
@@ -43,20 +35,5 @@ final class BatchLeaseTest extends TestCase
         $lease->removePending('c');
 
         self::assertSame([], $lease->pendingIds());
-    }
-
-    public function testRenewalFiresAtTheTimeThreshold(): void
-    {
-        $lease = new BatchLease(['a'], renewEveryMessages: 1000, renewIntervalSeconds: 0.1);
-
-        $lease->recordSuccessfulSend();
-        self::assertFalse($lease->isRenewalDue());
-
-        usleep(120_000); // past the 0.1s interval
-
-        self::assertTrue($lease->isRenewalDue());
-
-        $lease->markRenewed();
-        self::assertFalse($lease->isRenewalDue()); // clock reset
     }
 }

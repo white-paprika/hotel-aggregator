@@ -7,15 +7,16 @@ namespace App\IngestionFeature\Infrastructure\Messenger;
 /**
  * Lease cadence for one relay batch: tracks the ids not yet attempted and the
  * renewal clock, so the relay loop stays free of bookkeeping state. A renewal
- * is due after N successful sends or T seconds since the last one — in healthy
- * operation a batch finishes below both thresholds and this never fires.
+ * is due every N seconds since the last one — in healthy operation a batch
+ * finishes far below that and this never fires. Time-only on purpose: the
+ * wall-clock tick is the only trigger that tightens the lease-aging bound,
+ * and message-count triggers only added needless multi-row UPDATEs in fast
+ * batches.
  */
 final class BatchLease
 {
     /** @var list<string> */
     private array $pending;
-
-    private int $sendsSinceRenewal = 0;
 
     private float $renewAt;
 
@@ -24,7 +25,6 @@ final class BatchLease
      */
     public function __construct(
         array $ids,
-        private readonly int $renewEveryMessages,
         private readonly float $renewIntervalSeconds,
     ) {
         $this->pending = $ids;
@@ -45,28 +45,19 @@ final class BatchLease
     }
 
     /**
-     * A send succeeded — feed the renewal cadence.
-     */
-    public function recordSuccessfulSend(): void
-    {
-        ++$this->sendsSinceRenewal;
-    }
-
-    /**
-     * Has the message threshold or the interval been reached since the last
-     * renewal? Pure check — does not change state.
+     * Has the interval elapsed since the last renewal? Pure check — does not
+     * change state.
      */
     public function isRenewalDue(): bool
     {
-        return $this->sendsSinceRenewal >= $this->renewEveryMessages || microtime(true) >= $this->renewAt;
+        return microtime(true) >= $this->renewAt;
     }
 
     /**
-     * The caller renewed the lease — restart the cadence.
+     * The caller renewed the lease — restart the clock.
      */
     public function markRenewed(): void
     {
-        $this->sendsSinceRenewal = 0;
         $this->renewAt = microtime(true) + $this->renewIntervalSeconds;
     }
 

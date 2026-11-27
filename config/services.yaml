@@ -79,7 +79,6 @@ services:
             $sender: '@messenger.transport.ingestion'
             $integrationLogger: '@monolog.logger.integration'
             $claimExpirySeconds: '%env(int:RELAY_CLAIM_EXPIRY_SECONDS)%'
-            $renewalEveryMessages: '%env(int:RELAY_RENEWAL_EVERY_MESSAGES)%'
             $renewalIntervalSeconds: '%env(float:RELAY_RENEWAL_INTERVAL_SECONDS)%'
 
     App\IngestionFeature\Application\Command\IngestionRelayCommand:
