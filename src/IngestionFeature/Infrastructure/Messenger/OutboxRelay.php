@@ -35,7 +35,16 @@ final class OutboxRelay
                 $items = $this->outbox->claimLocked($limit);
 
                 foreach ($items as $item) {
-                    $message = unserialize($item->payload, ['allowed_classes' => true]);
+                    // Only classes of the event's object graph may be
+                    // instantiated (the event itself + its nested value
+                    // objects, here DateTimeImmutable). Anything else (foreign
+                    // object, array, corrupt bytes) becomes an incomplete
+                    // class / false — the instanceof guard below then takes
+                    // the drop path instead of feeding it to the sender.
+                    // A new object-typed field on the event must be added here.
+                    $message = unserialize($item->payload, [
+                        'allowed_classes' => [NormalizedHotelEvent::class, \DateTimeImmutable::class],
+                    ]);
 
                     if (!$message instanceof NormalizedHotelEvent) {
                         // our own payload is corrupt — never retryable, drop it with a signal

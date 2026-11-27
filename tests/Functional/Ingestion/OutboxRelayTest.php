@@ -72,6 +72,38 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
         self::assertSame(1, $this->pendingCount());
     }
 
+    public function testDrainDropsForeignClassPayloadsInsteadOfPoisoningTheQueue(): void
+    {
+        $outbox = static::getContainer()->get(OutboxRepositoryInterface::class);
+        $unitOfWork = static::getContainer()->get(UnitOfWorkInterface::class);
+
+        // a serialized object of a DIFFERENT class: the allowed_classes
+        // whitelist turns it into __PHP_Incomplete_Class, the instanceof guard
+        // takes the drop path — the row is marked published, never re-claimed
+        $outbox->append(\stdClass::class, serialize(new \stdClass()));
+
+        $sent = [];
+        $sender = new class($sent) implements SenderInterface {
+            /** @param list<object> $sent */
+            public function __construct(private array &$sent)
+            {
+            }
+
+            public function send(Envelope $envelope): Envelope
+            {
+                $this->sent[] = $envelope->getMessage();
+
+                return $envelope;
+            }
+        };
+
+        $relay = new OutboxRelay($unitOfWork, $outbox, $sender, new NullLogger());
+
+        self::assertSame(1, $relay->drain(10));       // processed (dropped), not retried
+        self::assertCount(0, $sent);                  // nothing was published
+        self::assertSame(0, $this->pendingCount());   // marked published — no poison loop
+    }
+
     private function pendingCount(): int
     {
         return (int) $this->entityManager->getConnection()->executeQuery(
