@@ -33,12 +33,17 @@ final class IngestSupplierTest extends TestCase
                 return 'outbox-id';
             }
 
-            public function claimLocked(int $limit): array
+            public function claimLocked(int $limit, int $claimExpirySeconds): array
             {
                 return [];
             }
 
-            public function markPublished(string $id): void
+            public function markPublished(array $ids): int
+            {
+                return 0;
+            }
+
+            public function renewClaim(array $ids): void
             {
             }
         };

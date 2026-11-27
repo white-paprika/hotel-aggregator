@@ -11,8 +11,10 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 
 /**
- * Resident relay: moves outbox rows to RabbitMQ. One drain = one short
- * transaction (claim FOR UPDATE SKIP LOCKED → publish → mark).
+ * Resident relay: moves outbox rows to RabbitMQ. One drain = short claim
+ * transaction → publishes outside any transaction (lease renewed mid-batch) →
+ * short mark transaction. Batch size, lease and renewal parameters come from
+ * env (RELAY_*).
  */
 #[AsCommand(
     name: 'ingestion:relay',
@@ -30,13 +32,22 @@ final class IngestionRelayCommand extends Command
      */
     public const STARTED_MARKER = 'Relay started.';
 
-    private const BATCH_SIZE = 50;
     private const IDLE_MICROSECONDS = 1_000_000;
+
+    /**
+     * Conservative per-send worst case for the lease-gap guard: the DSN
+     * connect_timeout (2s) + write_timeout (2s) of the AMQP transport.
+     */
+    private const SEND_WORST_CASE_SECONDS = 4;
 
     private bool $shouldStop = false;
 
-    public function __construct(private readonly OutboxRelay $relay)
-    {
+    public function __construct(
+        private readonly OutboxRelay $relay,
+        private readonly int $batchSize,
+        private readonly int $claimExpirySeconds,
+        private readonly float $renewalIntervalSeconds,
+    ) {
         parent::__construct();
     }
 
@@ -48,10 +59,12 @@ final class IngestionRelayCommand extends Command
             pcntl_signal(SIGTERM, fn () => $this->shouldStop = true);
         }
 
+        $this->guardLeaseInvariant($output);
+
         $output->writeln(self::STARTED_MARKER, OutputInterface::VERBOSITY_VERBOSE);
 
         while (!$this->shouldStop) {
-            $published = $this->relay->drain(self::BATCH_SIZE);
+            $published = $this->relay->drain($this->batchSize);
 
             if ($published === 0) {
                 usleep(self::IDLE_MICROSECONDS);
@@ -59,5 +72,26 @@ final class IngestionRelayCommand extends Command
         }
 
         return self::SUCCESS;
+    }
+
+    /**
+     * The lease gap must stay below the claim expiry: a row's claimed_at ages
+     * by at most renewal_interval + one slow send between renewals. If the
+     * config violates it, a row could expire while still being published —
+     * another relay would re-claim and double-send (absorbed by the inbox, but
+     * still a config bug worth making visible).
+     */
+    private function guardLeaseInvariant(OutputInterface $output): void
+    {
+        $worstGap = (int) ceil($this->renewalIntervalSeconds) + self::SEND_WORST_CASE_SECONDS;
+
+        if ($worstGap >= $this->claimExpirySeconds) {
+            $output->writeln(sprintf(
+                '<error>Lease invariant violated: renewal_interval (%ds) + send worst case (%ds) >= claim_expiry (%ds). A lease can expire mid-batch.</error>',
+                (int) $this->renewalIntervalSeconds,
+                self::SEND_WORST_CASE_SECONDS,
+                $this->claimExpirySeconds,
+            ));
+        }
     }
 }

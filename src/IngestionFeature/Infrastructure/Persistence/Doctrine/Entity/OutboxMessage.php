@@ -31,6 +31,9 @@ class OutboxMessage
     #[ORM\Column(name: 'published_at', type: Types::DATETIMETZ_IMMUTABLE, nullable: true)]
     private ?\DateTimeInterface $publishedAt = null;
 
+    #[ORM\Column(name: 'claimed_at', type: Types::DATETIMETZ_IMMUTABLE, nullable: true)]
+    private ?\DateTimeInterface $claimedAt = null;
+
     public function __construct(
         string $id,
         string $messageType,
@@ -66,5 +69,10 @@ class OutboxMessage
     public function getPublishedAt(): ?\DateTimeInterface
     {
         return $this->publishedAt;
+    }
+
+    public function getClaimedAt(): ?\DateTimeInterface
+    {
+        return $this->claimedAt;
     }
 }

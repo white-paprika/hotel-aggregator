@@ -6,6 +6,7 @@ namespace App\IngestionFeature\Infrastructure\Repository;
 
 use App\IngestionFeature\Domain\Repository\OutboxItem;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\Clock\ClockInterface;
@@ -43,17 +44,40 @@ final class DoctrineOutboxRepository implements OutboxRepositoryInterface
         return $id;
     }
 
-    public function claimLocked(int $limit): array
+    public function claimLocked(int $limit, int $claimExpirySeconds): array
     {
-        $rows = $this->entityManager->getConnection()->executeQuery(
-            'SELECT id, payload FROM outbox_messages
-             WHERE published_at IS NULL
-             ORDER BY created_at ASC
-             LIMIT :limit
-             FOR UPDATE SKIP LOCKED',
-            ['limit' => $limit],
-            ['limit' => Types::INTEGER],
+        $connection = $this->entityManager->getConnection();
+
+        $rows = $connection->executeQuery(
+            <<<'SQL'
+SELECT id, payload FROM outbox_messages
+WHERE published_at IS NULL
+  AND (claimed_at IS NULL OR claimed_at < now() - :expiry * interval '1 second')
+ORDER BY created_at ASC
+LIMIT :limit
+FOR UPDATE SKIP LOCKED
+SQL,
+            [
+                'limit' => $limit,
+                'expiry' => $claimExpirySeconds,
+            ],
+            [
+                'limit' => Types::INTEGER,
+                'expiry' => Types::INTEGER,
+            ],
         )->fetchAllAssociative();
+
+        if ($rows === []) {
+            return [];
+        }
+
+        $ids = array_map(static fn (array $row): string => (string) $row['id'], $rows);
+
+        $connection->executeStatement(
+            'UPDATE outbox_messages SET claimed_at = now() WHERE id IN (:ids)',
+            ['ids' => $ids],
+            ['ids' => ArrayParameterType::STRING],
+        );
 
         return array_map(
             static fn (array $row): OutboxItem => new OutboxItem((string) $row['id'], (string) $row['payload']),
@@ -61,18 +85,35 @@ final class DoctrineOutboxRepository implements OutboxRepositoryInterface
         );
     }
 
-    public function markPublished(string $id): void
+    public function markPublished(array $ids): int
     {
-        $this->entityManager->getConnection()->executeStatement(
-            'UPDATE outbox_messages SET published_at = :published_at WHERE id = :id',
+        if ($ids === []) {
+            return 0;
+        }
+
+        return $this->entityManager->getConnection()->executeStatement(
+            'UPDATE outbox_messages SET published_at = :published_at WHERE id IN (:ids)',
             [
-                'id' => $id,
+                'ids' => $ids,
                 'published_at' => $this->clock->now(),
             ],
             [
-                'id' => Types::GUID,
+                'ids' => ArrayParameterType::STRING,
                 'published_at' => Types::DATETIMETZ_IMMUTABLE,
             ],
+        );
+    }
+
+    public function renewClaim(array $ids): void
+    {
+        if ($ids === []) {
+            return;
+        }
+
+        $this->entityManager->getConnection()->executeStatement(
+            'UPDATE outbox_messages SET claimed_at = now() WHERE id IN (:ids) AND published_at IS NULL',
+            ['ids' => $ids],
+            ['ids' => ArrayParameterType::STRING],
         );
     }
 }
