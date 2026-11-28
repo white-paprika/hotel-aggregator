@@ -124,13 +124,17 @@ final class OutboxRelay
 
     private function publishOne(OutboxItem $item): PublishOutcome
     {
-        $message = $this->decodeMessage($item);
-        if ($message === null) {
+        $decoded = $this->decodeMessage($item);
+
+        if ($decoded->isCorrupt()) {
+            // permanent drop: the decision and its signal live HERE, not in decode
+            $this->logDropped($item, $decoded);
+
             return PublishOutcome::Dropped;
         }
 
         try {
-            $this->sender->send(new Envelope($message));
+            $this->sender->send(new Envelope($decoded->message));
         } catch (\Throwable $e) {
             $this->integrationLogger->error('Relay publish failed; row stays claimed', [
                 'outbox_id' => $item->id,
@@ -144,11 +148,11 @@ final class OutboxRelay
     }
 
     /**
-     * Decodes the payload with a whitelist and validates it. Returns null for
-     * anything that is not OUR event (foreign object, array, corrupt bytes) —
-     * logged as a permanent drop, never retryable.
+     * Pure classification: decodes the payload with a whitelist and validates
+     * it. Corrupt verdicts are returned, not acted upon — the caller decides
+     * (drop) and logs at the decision site.
      */
-    private function decodeMessage(OutboxItem $item): ?NormalizedHotelEvent
+    private function decodeMessage(OutboxItem $item): DecodeResult
     {
         try {
             // Only classes of the event's object graph may be instantiated (the
@@ -158,27 +162,23 @@ final class OutboxRelay
                 'allowed_classes' => [NormalizedHotelEvent::class, \DateTimeImmutable::class],
             ]);
         } catch (\Throwable $e) {
-            $this->logDropped($item, 'cannot be decoded', $e->getMessage());
-
-            return null;
+            return DecodeResult::corrupt('cannot be decoded', $e->getMessage());
         }
 
         if (!$message instanceof NormalizedHotelEvent) {
-            $this->logDropped($item, 'is not a NormalizedHotelEvent');
-
-            return null;
+            return DecodeResult::corrupt('is not a NormalizedHotelEvent');
         }
 
-        return $message;
+        return DecodeResult::message($message);
     }
 
-    private function logDropped(OutboxItem $item, string $problem, ?string $reason = null): void
+    private function logDropped(OutboxItem $item, DecodeResult $decoded): void
     {
         $this->integrationLogger->error('Outbox payload dropped', [
             'outcome' => 'invalid_outbox_payload',
             'outbox_id' => $item->id,
-            'problem' => $problem,
-            'reason' => $reason,
+            'problem' => $decoded->problem,
+            'reason' => $decoded->reason,
         ]);
     }
 
