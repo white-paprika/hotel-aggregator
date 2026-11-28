@@ -7,6 +7,7 @@ namespace App\IngestionFeature\Infrastructure\Messenger;
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\IngestionFeature\Domain\Repository\OutboxItem;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
+use App\Shared\Domain\Port\CounterInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Messenger\Envelope;
@@ -24,7 +25,9 @@ use Symfony\Component\Messenger\Transport\Sender\SenderInterface;
  *          unproven send must stay reclaimable
  *
  * Publish is at-least-once: anything re-sent after a crash or a lease expiry
- * is a duplicate the consumer's inbox gate absorbs.
+ * is a duplicate the consumer's inbox gate absorbs. A cooperative stop
+ * callback lets the caller break between sends (graceful shutdown mid-batch:
+ * what was sent gets marked, the rest stays leased).
  */
 final class OutboxRelay
 {
@@ -33,15 +36,21 @@ final class OutboxRelay
         private readonly OutboxRepositoryInterface $outboxRepository,
         private readonly SenderInterface           $sender,
         private readonly LoggerInterface           $integrationLogger,
+        private readonly CounterInterface          $counter,
         private readonly int                       $claimExpirySeconds,
         private readonly float                     $renewalIntervalSeconds,
     ) {
     }
 
-    public function drain(int $limit): int
+    /**
+     * @param null|\Closure(): bool $shouldStop cooperative stop check, asked
+     *                                      between sends — when true, the batch
+     *                                      ends gracefully
+     */
+    public function drain(int $limit, ?\Closure $shouldStop = null): int
     {
         try {
-            return $this->drainBatch($limit);
+            return $this->drainBatch($limit, $shouldStop);
         } catch (\Throwable $e) {
             // DB failure in claim/renew/mark — nothing is lost: rows stay
             // pending or leased and are picked up again
@@ -53,7 +62,10 @@ final class OutboxRelay
         }
     }
 
-    private function drainBatch(int $limit): int
+    /**
+     * @param null|\Closure(): bool $shouldStop
+     */
+    private function drainBatch(int $limit, ?\Closure $shouldStop): int
     {
         $items = $this->claim($limit);
 
@@ -63,23 +75,35 @@ final class OutboxRelay
         );
 
         $publishedIds = [];
+        $sent = 0;
+        $dropped = 0;
+        $failed = false;
 
         foreach ($items as $item) {
+            // graceful stop between sends: what was sent gets marked below,
+            // the not-yet-attempted rows stay leased for the expiry reclaim
+            if ($shouldStop !== null && $shouldStop()) {
+                break;
+            }
+
             $lease->removePending($item->id);
             $outcome = $this->publishOne($item);
 
             // fail-fast: the row (and the rest) stay leased — the expiry
             // reclaim picks them up later
             if ($outcome === PublishOutcome::Failed) {
+                $failed = true;
                 break;
             }
 
             if ($outcome === PublishOutcome::Dropped) {
                 $publishedIds[] = $item->id;
+                ++$dropped;
                 continue;
             }
 
             $publishedIds[] = $item->id;
+            ++$sent;
 
             // Lease renewal — insurance for a slow-but-healthy broker; a
             // failed renewal just lets the lease expire (overlap re-publish →
@@ -92,6 +116,16 @@ final class OutboxRelay
 
         if ($publishedIds !== []) {
             $this->outboxRepository->markPublished($publishedIds);
+        }
+
+        if ($sent > 0) {
+            $this->counter->increment('ingestion.relay.published', $sent);
+        }
+        if ($dropped > 0) {
+            $this->counter->increment('ingestion.relay.dropped', $dropped);
+        }
+        if ($failed) {
+            $this->counter->increment('ingestion.relay.failed');
         }
 
         return count($items);

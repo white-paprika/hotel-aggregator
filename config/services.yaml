@@ -78,6 +78,7 @@ services:
         arguments:
             $sender: '@messenger.transport.ingestion'
             $integrationLogger: '@monolog.logger.integration'
+            $counter: '@App\Shared\Domain\Port\CounterInterface'
             $claimExpirySeconds: '%env(int:RELAY_CLAIM_EXPIRY_SECONDS)%'
             $renewalIntervalSeconds: '%env(float:RELAY_RENEWAL_INTERVAL_SECONDS)%'
 

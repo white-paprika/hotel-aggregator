@@ -6,6 +6,7 @@ namespace App\Tests\Functional\Ingestion;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
+use App\Shared\Domain\Port\CounterInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use App\IngestionFeature\Infrastructure\Messenger\OutboxRelay;
 use Psr\Log\NullLogger;
@@ -32,21 +33,18 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
         $outbox->append(NormalizedHotelEvent::class, serialize($event));
 
         $sent = [];
-        $relay = new OutboxRelay(
-            static::getContainer()->get(UnitOfWorkInterface::class),
-            $outbox,
-            $this->sender($sent),
-            new NullLogger(),
-            self::FRESH,
-            50,
-            10.0,
-        );
+        $counter = $this->counter();
+        $relay = $this->relay($outbox, $this->sender($sent), $counter);
 
         self::assertSame(2, $relay->drain(10));
         self::assertCount(2, $sent);
         self::assertInstanceOf(NormalizedHotelEvent::class, $sent[0]);
         self::assertSame('S1-H-000009', $sent[0]->supplierHotelId);
         self::assertSame(0, $this->pendingCount());
+
+        self::assertSame(2, $counter->metrics['ingestion.relay.published'] ?? 0);
+        self::assertArrayNotHasKey('ingestion.relay.dropped', $counter->metrics);
+        self::assertArrayNotHasKey('ingestion.relay.failed', $counter->metrics);
     }
 
     public function testFailedSendLeavesRowsLeasedAndExpiryReclaimsThem(): void
@@ -57,6 +55,7 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
         $outbox->append(NormalizedHotelEvent::class, serialize($event));
 
         $sent = [];
+        $counter = $this->counter();
         $failing = new class implements SenderInterface {
             public function send(Envelope $envelope): Envelope
             {
@@ -64,36 +63,23 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
             }
         };
 
-        $relay = new OutboxRelay(
-            static::getContainer()->get(UnitOfWorkInterface::class),
-            $outbox,
-            $failing,
-            new NullLogger(),
-            self::FRESH,
-            50,
-            10.0,
-        );
+        $relay = $this->relay($outbox, $failing, $counter);
 
         self::assertSame(1, $relay->drain(10));          // work was claimed
         self::assertSame(1, $this->pendingCount());      // still unpublished
         self::assertNotNull($this->claimedAtOfFirstPending()); // but leased
+        self::assertSame(1, $counter->metrics['ingestion.relay.failed'] ?? 0);
+        self::assertArrayNotHasKey('ingestion.relay.published', $counter->metrics);
 
         // after the lease expires (second-precision timestamps — wait 1.1s),
         // a healthy drain reclaims and publishes it
         usleep(1_100_000);
-        $recovering = new OutboxRelay(
-            static::getContainer()->get(UnitOfWorkInterface::class),
-            $outbox,
-            $this->sender($sent),
-            new NullLogger(),
-            self::EXPIRED,
-            50,
-            10.0,
-        );
+        $recovering = $this->relay($outbox, $this->sender($sent), $counter, self::EXPIRED);
 
         self::assertSame(1, $recovering->drain(10));
         self::assertCount(1, $sent);
         self::assertSame(0, $this->pendingCount());
+        self::assertSame(1, $counter->metrics['ingestion.relay.published'] ?? 0);
     }
 
     public function testFailFastStopsTheBatchAndOnlySentRowsAreMarked(): void
@@ -105,6 +91,7 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
         $outbox->append(NormalizedHotelEvent::class, serialize($this->event('S1-H-000013', '2026-01-01T00:10:03Z')));
 
         $sent = [];
+        $counter = $this->counter();
         $failsOnSecond = new class($sent) implements SenderInterface {
             private int $calls = 0;
 
@@ -124,32 +111,18 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
             }
         };
 
-        $relay = new OutboxRelay(
-            static::getContainer()->get(UnitOfWorkInterface::class),
-            $outbox,
-            $failsOnSecond,
-            new NullLogger(),
-            self::FRESH,
-            50,
-            10.0,
-        );
+        $relay = $this->relay($outbox, $failsOnSecond, $counter);
 
         self::assertSame(3, $relay->drain(10));          // claimed all three
         self::assertCount(1, $sent);                     // only the first was sent
         self::assertSame(2, $this->pendingCount());      // rows 2+3 stay leased (fail-fast)
+        self::assertSame(1, $counter->metrics['ingestion.relay.published'] ?? 0);
+        self::assertSame(1, $counter->metrics['ingestion.relay.failed'] ?? 0);
 
         // a healthy drain after expiry publishes the rest (wait past the
         // second-precision lease stamp)
         usleep(1_100_000);
-        $recovering = new OutboxRelay(
-            static::getContainer()->get(UnitOfWorkInterface::class),
-            $outbox,
-            $this->sender($sent),
-            new NullLogger(),
-            self::EXPIRED,
-            50,
-            10.0,
-        );
+        $recovering = $this->relay($outbox, $this->sender($sent), $counter, self::EXPIRED);
 
         self::assertSame(2, $recovering->drain(10));
         self::assertCount(3, $sent);
@@ -163,19 +136,45 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
         $outbox->append(\stdClass::class, serialize(new \stdClass()));
 
         $sent = [];
-        $relay = new OutboxRelay(
-            static::getContainer()->get(UnitOfWorkInterface::class),
-            $outbox,
-            $this->sender($sent),
-            new NullLogger(),
-            self::FRESH,
-            50,
-            10.0,
-        );
+        $counter = $this->counter();
+        $relay = $this->relay($outbox, $this->sender($sent), $counter);
 
         self::assertSame(1, $relay->drain(10));          // processed (dropped)
         self::assertCount(0, $sent);                     // nothing published
         self::assertSame(0, $this->pendingCount());      // marked — no poison loop
+        self::assertSame(1, $counter->metrics['ingestion.relay.dropped'] ?? 0);
+        self::assertArrayNotHasKey('ingestion.relay.published', $counter->metrics);
+    }
+
+    public function testStopCallbackBreaksTheBatchBetweenSends(): void
+    {
+        $outbox = static::getContainer()->get(OutboxRepositoryInterface::class);
+
+        $outbox->append(NormalizedHotelEvent::class, serialize($this->event('S1-H-000021', '2026-01-01T00:10:03Z')));
+        $outbox->append(NormalizedHotelEvent::class, serialize($this->event('S1-H-000022', '2026-01-01T00:10:03Z')));
+        $outbox->append(NormalizedHotelEvent::class, serialize($this->event('S1-H-000023', '2026-01-01T00:10:03Z')));
+
+        $sent = [];
+        $counter = $this->counter();
+        $relay = $this->relay($outbox, $this->sender($sent), $counter);
+
+        // stop requested after the first item — graceful mid-batch break
+        $checks = 0;
+        self::assertSame(3, $relay->drain(10, function () use (&$checks): bool {
+            return ++$checks > 1;
+        }));
+
+        self::assertCount(1, $sent);                     // only the first was sent
+        self::assertSame(2, $this->pendingCount());      // the rest stay leased
+        self::assertSame(1, $counter->metrics['ingestion.relay.published'] ?? 0);
+
+        // the leased rest is reclaimed and published after expiry
+        usleep(1_100_000);
+        $recovering = $this->relay($outbox, $this->sender($sent), $counter, self::EXPIRED);
+
+        self::assertSame(2, $recovering->drain(10));
+        self::assertCount(3, $sent);
+        self::assertSame(0, $this->pendingCount());
     }
 
     public function testLeaseRenewalRefreshesClaimedAt(): void
@@ -186,21 +185,12 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
         $outbox->append(NormalizedHotelEvent::class, serialize($this->event('S1-H-000015', '2026-01-01T00:10:03Z')));
 
         $sent = [];
-        $relay = new OutboxRelay(
-            static::getContainer()->get(UnitOfWorkInterface::class),
-            $outbox,
-            $this->sender($sent),
-            new NullLogger(),
-            self::FRESH,
-            50,
-            10.0,
-        );
+        $relay = $this->relay($outbox, $this->sender($sent));
 
-        // claim both rows, then renew the lease of the still-pending second one
         self::assertSame(2, $relay->drain(10));
 
-        // nothing left to assert mid-batch; instead prove the repository-level
-        // contract directly: a fresh claim gets a lease, renewClaim advances it
+        // prove the repository-level contract directly: a fresh claim gets a
+        // lease, renewClaim advances it
         $outbox->append(NormalizedHotelEvent::class, serialize($this->event('S1-H-000016', '2026-01-01T00:10:03Z')));
 
         $items = $this->claim($outbox, self::FRESH);
@@ -214,6 +204,23 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
         self::assertNotNull($first);
         self::assertNotNull($second);
         self::assertNotSame($first, $second, 'renewClaim must advance claimed_at');
+    }
+
+    private function relay(
+        OutboxRepositoryInterface $outbox,
+        SenderInterface $sender,
+        ?CounterInterface $counter = null,
+        int $expiry = self::FRESH,
+    ): OutboxRelay {
+        return new OutboxRelay(
+            static::getContainer()->get(UnitOfWorkInterface::class),
+            $outbox,
+            $sender,
+            new NullLogger(),
+            $counter ?? $this->counter(),
+            $expiry,
+            10.0,
+        );
     }
 
     /**
@@ -231,6 +238,22 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
                 $this->sent[] = $envelope->getMessage();
 
                 return $envelope;
+            }
+        };
+    }
+
+    /**
+     * @return CounterInterface&object{metrics: array<string, int>}
+     */
+    private function counter(): CounterInterface
+    {
+        return new class implements CounterInterface {
+            /** @var array<string, int> */
+            public array $metrics = [];
+
+            public function increment(string $metric, int $delta = 1): void
+            {
+                $this->metrics[$metric] = ($this->metrics[$metric] ?? 0) + $delta;
             }
         };
     }
