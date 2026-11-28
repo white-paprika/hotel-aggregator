@@ -60,7 +60,7 @@ final class OutboxRelay
             return DrainResult::nothing();
         }
 
-        return $batch->result;
+        return DrainResult::of($batch->claimed, $batch->sent, $batch->dropped, $batch->failed);
     }
 
     /**
@@ -123,10 +123,10 @@ final class OutboxRelay
             return DrainBatchResult::failure('mark: ' . $e->getMessage());
         }
 
-        $result = DrainResult::of(count($items), $sent, $dropped, $failed);
-        $this->emitMetrics($result);
+        $batch = DrainBatchResult::success(count($items), $sent, $dropped, $failed);
+        $this->emitMetrics($batch);
 
-        return DrainBatchResult::success($result);
+        return $batch;
     }
 
     private function claim(int $limit): array
@@ -224,13 +224,13 @@ final class OutboxRelay
         return $shouldStop !== null && $shouldStop();
     }
 
-    private function emitMetrics(DrainResult $result): void
+    private function emitMetrics(DrainBatchResult $batch): void
     {
         try {
             foreach ([
-                'published' => $result->sent,
-                'dropped' => $result->dropped,
-                'failed' => (int) $result->failed,
+                'published' => $batch->sent,
+                'dropped' => $batch->dropped,
+                'failed' => (int) $batch->failed,
             ] as $name => $delta) {
                 if ($delta > 0) {
                     $this->counter->increment('ingestion.relay.' . $name, $delta);

@@ -5,30 +5,33 @@ declare(strict_types=1);
 namespace App\IngestionFeature\Infrastructure\Messenger;
 
 /**
- * Internal result of one batch attempt: either the success outcome, or the
- * exact DB step that failed and why. The public drain() reads this record —
- * no generic catch, the failure reason is data.
+ * Inner (raw) result of one batch attempt: the tallies, or the exact DB step
+ * that failed and why. The public drain() maps this INTO the outer DrainResult
+ * — the inner record never contains the outer one.
  */
 final class DrainBatchResult
 {
     private function __construct(
-        public readonly ?DrainResult $result,
+        public readonly int $claimed,
+        public readonly int $sent,
+        public readonly int $dropped,
+        public readonly bool $failed,
         public readonly ?string $failureReason,
     ) {
     }
 
-    public static function success(DrainResult $result): self
+    public static function success(int $claimed, int $sent, int $dropped, bool $failed): self
     {
-        return new self($result, null);
+        return new self($claimed, $sent, $dropped, $failed, null);
     }
 
     public static function failure(string $reason): self
     {
-        return new self(null, $reason);
+        return new self(0, 0, 0, false, $reason);
     }
 
     public function failed(): bool
     {
-        return $this->result === null;
+        return $this->failureReason !== null;
     }
 }
