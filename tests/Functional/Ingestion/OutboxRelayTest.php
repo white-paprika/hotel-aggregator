@@ -36,7 +36,7 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
         $counter = $this->counter();
         $relay = $this->relay($outbox, $this->sender($sent), $counter);
 
-        self::assertSame(2, $relay->drain(10));
+        self::assertSame(2, $relay->drain(10)->claimed);
         self::assertCount(2, $sent);
         self::assertInstanceOf(NormalizedHotelEvent::class, $sent[0]);
         self::assertSame('S1-H-000009', $sent[0]->supplierHotelId);
@@ -65,7 +65,7 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
 
         $relay = $this->relay($outbox, $failing, $counter);
 
-        self::assertSame(1, $relay->drain(10));          // work was claimed
+        self::assertSame(1, $relay->drain(10)->claimed);          // work was claimed
         self::assertSame(1, $this->pendingCount());      // still unpublished
         self::assertNotNull($this->claimedAtOfFirstPending()); // but leased
         self::assertSame(1, $counter->metrics['ingestion.relay.failed'] ?? 0);
@@ -76,7 +76,7 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
         usleep(1_100_000);
         $recovering = $this->relay($outbox, $this->sender($sent), $counter, self::EXPIRED);
 
-        self::assertSame(1, $recovering->drain(10));
+        self::assertSame(1, $recovering->drain(10)->claimed);
         self::assertCount(1, $sent);
         self::assertSame(0, $this->pendingCount());
         self::assertSame(1, $counter->metrics['ingestion.relay.published'] ?? 0);
@@ -113,7 +113,7 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
 
         $relay = $this->relay($outbox, $failsOnSecond, $counter);
 
-        self::assertSame(3, $relay->drain(10));          // claimed all three
+        self::assertSame(3, $relay->drain(10)->claimed);          // claimed all three
         self::assertCount(1, $sent);                     // only the first was sent
         self::assertSame(2, $this->pendingCount());      // rows 2+3 stay leased (fail-fast)
         self::assertSame(1, $counter->metrics['ingestion.relay.published'] ?? 0);
@@ -124,7 +124,7 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
         usleep(1_100_000);
         $recovering = $this->relay($outbox, $this->sender($sent), $counter, self::EXPIRED);
 
-        self::assertSame(2, $recovering->drain(10));
+        self::assertSame(2, $recovering->drain(10)->claimed);
         self::assertCount(3, $sent);
         self::assertSame(0, $this->pendingCount());
     }
@@ -139,7 +139,7 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
         $counter = $this->counter();
         $relay = $this->relay($outbox, $this->sender($sent), $counter);
 
-        self::assertSame(1, $relay->drain(10));          // processed (dropped)
+        self::assertSame(1, $relay->drain(10)->claimed);          // processed (dropped)
         self::assertCount(0, $sent);                     // nothing published
         self::assertSame(0, $this->pendingCount());      // marked — no poison loop
         self::assertSame(1, $counter->metrics['ingestion.relay.dropped'] ?? 0);
@@ -160,9 +160,11 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
 
         // stop requested after the first item — graceful mid-batch break
         $checks = 0;
-        self::assertSame(3, $relay->drain(10, function () use (&$checks): bool {
+        $result = $relay->drain(10, function () use (&$checks): bool {
             return ++$checks > 1;
-        }));
+        });
+        self::assertSame(3, $result->claimed);
+        self::assertSame(1, $result->sent);
 
         self::assertCount(1, $sent);                     // only the first was sent
         self::assertSame(2, $this->pendingCount());      // the rest stay leased
@@ -172,7 +174,7 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
         usleep(1_100_000);
         $recovering = $this->relay($outbox, $this->sender($sent), $counter, self::EXPIRED);
 
-        self::assertSame(2, $recovering->drain(10));
+        self::assertSame(2, $recovering->drain(10)->claimed);
         self::assertCount(3, $sent);
         self::assertSame(0, $this->pendingCount());
     }
@@ -187,7 +189,7 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
         $sent = [];
         $relay = $this->relay($outbox, $this->sender($sent));
 
-        self::assertSame(2, $relay->drain(10));
+        self::assertSame(2, $relay->drain(10)->claimed);
 
         // prove the repository-level contract directly: a fresh claim gets a
         // lease, renewClaim advances it

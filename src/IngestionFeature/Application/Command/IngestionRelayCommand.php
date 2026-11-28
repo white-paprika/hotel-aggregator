@@ -60,9 +60,9 @@ final class IngestionRelayCommand extends Command
         $output->writeln(self::STARTED_MARKER, OutputInterface::VERBOSITY_VERBOSE);
 
         while (!$this->shouldStop) {
-            $processed = $this->relay->drain($this->batchSize, fn (): bool => $this->shouldStop);
+            $result = $this->relay->drain($this->batchSize, fn (): bool => $this->shouldStop);
 
-            if ($processed === 0) {
+            if ($result->isEmpty()) {
                 usleep(self::IDLE_MICROSECONDS);
             }
         }

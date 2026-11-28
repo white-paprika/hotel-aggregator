@@ -47,7 +47,7 @@ final class OutboxRelay
      *                                      between sends — when true, the batch
      *                                      ends gracefully
      */
-    public function drain(int $limit, ?\Closure $shouldStop = null): int
+    public function drain(int $limit, ?\Closure $shouldStop = null): DrainResult
     {
         try {
             return $this->drainBatch($limit, $shouldStop);
@@ -58,14 +58,14 @@ final class OutboxRelay
                 'reason' => $e->getMessage(),
             ]);
 
-            return 0;
+            return DrainResult::nothing();
         }
     }
 
     /**
      * @param null|\Closure(): bool $shouldStop
      */
-    private function drainBatch(int $limit, ?\Closure $shouldStop): int
+    private function drainBatch(int $limit, ?\Closure $shouldStop): DrainResult
     {
         $items = $this->claim($limit);
 
@@ -82,7 +82,7 @@ final class OutboxRelay
         foreach ($items as $item) {
             // graceful stop between sends: what was sent gets marked below,
             // the not-yet-attempted rows stay leased for the expiry reclaim
-            if ($shouldStop !== null && $shouldStop()) {
+            if ($this->stopRequested($shouldStop)) {
                 break;
             }
 
@@ -104,31 +104,15 @@ final class OutboxRelay
 
             $publishedIds[] = $item->id;
             ++$sent;
-
-            // Lease renewal — insurance for a slow-but-healthy broker; a
-            // failed renewal just lets the lease expire (overlap re-publish →
-            // duplicates absorbed by the inbox)
-            if ($lease->isRenewalDue()) {
-                $this->outboxRepository->renewClaim($lease->pendingIds());
-                $lease->markRenewed();
-            }
+            $this->renewLeaseIfDue($lease);
         }
 
-        if ($publishedIds !== []) {
-            $this->outboxRepository->markPublished($publishedIds);
-        }
+        $this->markPublished($publishedIds);
 
-        if ($sent > 0) {
-            $this->counter->increment('ingestion.relay.published', $sent);
-        }
-        if ($dropped > 0) {
-            $this->counter->increment('ingestion.relay.dropped', $dropped);
-        }
-        if ($failed) {
-            $this->counter->increment('ingestion.relay.failed');
-        }
+        $result = DrainResult::of(count($items), $sent, $dropped, $failed);
+        $this->emitMetrics($result);
 
-        return count($items);
+        return $result;
     }
 
     private function claim(int $limit): array
@@ -140,17 +124,8 @@ final class OutboxRelay
 
     private function publishOne(OutboxItem $item): PublishOutcome
     {
-        try {
-            $message = $this->decode($item->payload);
-        } catch (\Throwable $e) {
-            $this->drop($item, 'cannot be decoded', $e->getMessage());
-
-            return PublishOutcome::Dropped;
-        }
-
-        if (!$message instanceof NormalizedHotelEvent) {
-            $this->drop($item, 'is not a NormalizedHotelEvent');
-
+        $message = $this->decodeMessage($item);
+        if ($message === null) {
             return PublishOutcome::Dropped;
         }
 
@@ -169,10 +144,35 @@ final class OutboxRelay
     }
 
     /**
-     * Our own payload is corrupt — never retryable: signal it and treat the
-     * row as done (marked, not sent).
+     * Decodes the payload with a whitelist and validates it. Returns null for
+     * anything that is not OUR event (foreign object, array, corrupt bytes) —
+     * logged as a permanent drop, never retryable.
      */
-    private function drop(OutboxItem $item, string $problem, ?string $reason = null): void
+    private function decodeMessage(OutboxItem $item): ?NormalizedHotelEvent
+    {
+        try {
+            // Only classes of the event's object graph may be instantiated (the
+            // event itself + its nested value objects, here DateTimeImmutable).
+            // A new object-typed field on the event must be added here.
+            $message = unserialize($item->payload, [
+                'allowed_classes' => [NormalizedHotelEvent::class, \DateTimeImmutable::class],
+            ]);
+        } catch (\Throwable $e) {
+            $this->logDropped($item, 'cannot be decoded', $e->getMessage());
+
+            return null;
+        }
+
+        if (!$message instanceof NormalizedHotelEvent) {
+            $this->logDropped($item, 'is not a NormalizedHotelEvent');
+
+            return null;
+        }
+
+        return $message;
+    }
+
+    private function logDropped(OutboxItem $item, string $problem, ?string $reason = null): void
     {
         $this->integrationLogger->error('Outbox payload dropped', [
             'outcome' => 'invalid_outbox_payload',
@@ -182,15 +182,44 @@ final class OutboxRelay
         ]);
     }
 
-    private function decode(string $payload): mixed
+    /**
+     * Lease renewal — insurance for a slow-but-healthy broker; a failed
+     * renewal just lets the lease expire (overlap re-publish → duplicates
+     * absorbed by the inbox)
+     */
+    private function renewLeaseIfDue(BatchLease $lease): void
     {
-        // Only classes of the event's object graph may be instantiated (the
-        // event itself + its nested value objects, here DateTimeImmutable).
-        // Anything else (foreign object, array, corrupt bytes) becomes an
-        // incomplete class / false — the instanceof guard then takes the
-        // drop path. A new object-typed field on the event must be added here.
-        return unserialize($payload, [
-            'allowed_classes' => [NormalizedHotelEvent::class, \DateTimeImmutable::class],
-        ]);
+        if ($lease->isRenewalDue()) {
+            $this->outboxRepository->renewClaim($lease->pendingIds());
+            $lease->markRenewed();
+        }
+    }
+
+    /**
+     * @param list<string> $publishedIds
+     */
+    private function markPublished(array $publishedIds): void
+    {
+        if ($publishedIds !== []) {
+            $this->outboxRepository->markPublished($publishedIds);
+        }
+    }
+
+    private function stopRequested(?\Closure $shouldStop): bool
+    {
+        return $shouldStop !== null && $shouldStop();
+    }
+
+    private function emitMetrics(DrainResult $result): void
+    {
+        foreach ([
+            'published' => $result->sent,
+            'dropped' => $result->dropped,
+            'failed' => (int) $result->failed,
+        ] as $name => $delta) {
+            if ($delta > 0) {
+                $this->counter->increment('ingestion.relay.' . $name, $delta);
+            }
+        }
     }
 }
