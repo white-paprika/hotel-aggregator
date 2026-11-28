@@ -212,14 +212,22 @@ final class OutboxRelay
 
     private function emitMetrics(DrainResult $result): void
     {
-        foreach ([
-            'published' => $result->sent,
-            'dropped' => $result->dropped,
-            'failed' => (int) $result->failed,
-        ] as $name => $delta) {
-            if ($delta > 0) {
-                $this->counter->increment('ingestion.relay.' . $name, $delta);
+        try {
+            foreach ([
+                'published' => $result->sent,
+                'dropped' => $result->dropped,
+                'failed' => (int) $result->failed,
+            ] as $name => $delta) {
+                if ($delta > 0) {
+                    $this->counter->increment('ingestion.relay.' . $name, $delta);
+                }
             }
+        } catch (\Throwable $e) {
+            // observability must never masquerade as a drain failure: the
+            // batch already committed — log it as what it is
+            $this->integrationLogger->error('Relay metrics emission failed', [
+                'reason' => $e->getMessage(),
+            ]);
         }
     }
 }
