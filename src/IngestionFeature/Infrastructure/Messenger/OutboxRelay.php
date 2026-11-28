@@ -49,25 +49,30 @@ final class OutboxRelay
      */
     public function drain(int $limit, ?\Closure $shouldStop = null): DrainResult
     {
-        try {
-            return $this->drainBatch($limit, $shouldStop);
-        } catch (\Throwable $e) {
-            // DB failure in claim/renew/mark — nothing is lost: rows stay
-            // pending or leased and are picked up again
+        $batch = $this->drainBatch($limit, $shouldStop);
+
+        if ($batch->failed()) {
+            // the exact DB step and reason arrive as data from the batch
             $this->integrationLogger->error('Relay drain failed; rows stay pending or leased', [
-                'reason' => $e->getMessage(),
+                'reason' => $batch->failureReason,
             ]);
 
             return DrainResult::nothing();
         }
+
+        return $batch->result;
     }
 
     /**
      * @param null|\Closure(): bool $shouldStop
      */
-    private function drainBatch(int $limit, ?\Closure $shouldStop): DrainResult
+    private function drainBatch(int $limit, ?\Closure $shouldStop): DrainBatchResult
     {
-        $items = $this->claim($limit);
+        try {
+            $items = $this->claim($limit);
+        } catch (\Throwable $e) {
+            return DrainBatchResult::failure('claim: ' . $e->getMessage());
+        }
 
         $lease = new BatchLease(
             array_map(static fn (OutboxItem $item): string => $item->id, $items),
@@ -104,15 +109,24 @@ final class OutboxRelay
 
             $publishedIds[] = $item->id;
             ++$sent;
-            $this->renewLeaseIfDue($lease);
+
+            try {
+                $this->renewLeaseIfDue($lease);
+            } catch (\Throwable $e) {
+                return DrainBatchResult::failure('renew: ' . $e->getMessage());
+            }
         }
 
-        $this->markPublished($publishedIds);
+        try {
+            $this->markPublished($publishedIds);
+        } catch (\Throwable $e) {
+            return DrainBatchResult::failure('mark: ' . $e->getMessage());
+        }
 
         $result = DrainResult::of(count($items), $sent, $dropped, $failed);
         $this->emitMetrics($result);
 
-        return $result;
+        return DrainBatchResult::success($result);
     }
 
     private function claim(int $limit): array
