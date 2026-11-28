@@ -54,7 +54,7 @@ final class OutboxRelay
         } catch (\Throwable $e) {
             // DB failure in claim/renew/mark — nothing is lost: rows stay
             // pending or leased and are picked up again
-            $this->integrationLogger->error('Relay drain failed', [
+            $this->integrationLogger->error('Relay drain failed; rows stay pending or leased', [
                 'reason' => $e->getMessage(),
             ]);
 
