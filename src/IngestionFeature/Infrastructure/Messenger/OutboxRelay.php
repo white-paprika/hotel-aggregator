@@ -57,7 +57,7 @@ final class OutboxRelay
                 'reason' => $batch->failureReason,
             ]);
 
-            return DrainResult::nothing();
+            return DrainResult::failure($batch->failureReason);
         }
 
         return DrainResult::of($batch->claimed, $batch->sent, $batch->dropped, $batch->failed);
