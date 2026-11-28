@@ -49,11 +49,11 @@ final class IngestionRelayCommand extends Command
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        if (\function_exists('pcntl_async_signals') && \function_exists('pcntl_signal')) {
-            pcntl_async_signals(true);
-            pcntl_signal(SIGINT, fn () => $this->shouldStop = true);
-            pcntl_signal(SIGTERM, fn () => $this->shouldStop = true);
-        }
+        // pcntl is guaranteed by the image (build-time guard in the Dockerfile):
+        // signal handling is not optional, so there is no function_exists check
+        pcntl_async_signals(true);
+        pcntl_signal(SIGINT, fn () => $this->shouldStop = true);
+        pcntl_signal(SIGTERM, fn () => $this->shouldStop = true);
 
         $this->guardLeaseInvariant($output);
 
