@@ -32,11 +32,11 @@ final class BatchLease
     }
 
     /**
-     * The id was attempted — remove exactly this id from the not-yet-attempted
-     * set (the set a renewal re-leases). Id-based, so the lease can never
-     * drift from the loop's iteration order.
+     * The id was attempted — stop tracking exactly this id (the tracked set is
+     * what a renewal re-leases). Id-based, so the lease can never drift from
+     * the loop's iteration order.
      */
-    public function removePending(string $id): void
+    public function untrack(string $id): void
     {
         $this->pending = array_values(array_filter(
             $this->pending,

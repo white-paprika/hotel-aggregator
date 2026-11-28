@@ -86,7 +86,7 @@ final class OutboxRelay
                 break;
             }
 
-            $lease->removePending($item->id);
+            $lease->untrack($item->id);
             $outcome = $this->publishOne($item);
 
             // fail-fast: the row (and the rest) stay leased — the expiry

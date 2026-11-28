@@ -23,16 +23,16 @@ final class BatchLeaseTest extends TestCase
         self::assertFalse($lease->isRenewalDue()); // clock reset
     }
 
-    public function testRemovePendingDropsExactlyTheGivenId(): void
+    public function testUntrackDropsExactlyTheGivenId(): void
     {
         $lease = new BatchLease(['a', 'b', 'c'], 3600.0);
 
-        $lease->removePending('b');
+        $lease->untrack('b');
 
         self::assertSame(['a', 'c'], $lease->pendingIds());
 
-        $lease->removePending('a');
-        $lease->removePending('c');
+        $lease->untrack('a');
+        $lease->untrack('c');
 
         self::assertSame([], $lease->pendingIds());
     }
