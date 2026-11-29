@@ -69,6 +69,33 @@ final class SupplierRateLimitDecoratorTest extends TestCase
         self::assertGreaterThanOrEqual(0.8, $elapsed, 'the first page must have waited for the token');
     }
 
+    public function testEagerSourceIsNotCalledWhenTheWaitIsTooLong(): void
+    {
+        // an eager (non-generator) source fetches inside pull() itself — the
+        // decorator must not even CALL it when the token is too far away
+        $source = new class implements CatalogSourceInterface {
+            public bool $fetched = false;
+
+            public function pull(): iterable
+            {
+                $this->fetched = true;
+
+                return ['page-1'];
+            }
+        };
+
+        $factory = $this->factory(interval: '60 seconds');
+        $factory->create('s1')->consume(1);
+
+        $decorator = new SupplierRateLimitDecorator($source, $factory, 's1');
+
+        $this->expectException(SupplierPullFailedException::class);
+
+        iterator_to_array($decorator->pull());
+
+        self::assertFalse($source->fetched, 'an eager source must not fetch before the token is granted');
+    }
+
     /**
      * @param list<mixed> $pages
      */

@@ -14,11 +14,11 @@ use Symfony\Component\RateLimiter\RateLimiterFactory;
  * wait — a short wait is fine, a very long one (S2's 10-minute window) aborts
  * with a clear "re-run later" instead of blocking the batch.
  *
- * The token is reserved BEFORE the inner generator advances: the adapter's
- * HTTP fetch happens on rewind()/next(), so checking afterwards would let the
- * first page of every pull bypass the cadence — and S2 (one page = the whole
- * XML dump) would fetch the entire dump before aborting. Manual
- * rewind/next/valid/current plumbing instead of foreach on purpose.
+ * The token is reserved BEFORE the inner source is touched at all: the inner
+ * generator is created after the first token (so even an eagerly-fetching
+ * source is gated), and the adapter's HTTP fetch happens on rewind()/next() —
+ * never before the token was granted. Manual generator plumbing instead of
+ * foreach on purpose.
  */
 final class SupplierRateLimitDecorator implements CatalogSourceInterface
 {
@@ -34,8 +34,7 @@ final class SupplierRateLimitDecorator implements CatalogSourceInterface
     public function pull(): iterable
     {
         $limiter = $this->limiterFactory->create();
-        $inner = $this->inner->pull();
-        $started = false;
+        $inner = null;
 
         while (true) {
             $rateLimit = $limiter->reserve(1);
@@ -52,9 +51,14 @@ final class SupplierRateLimitDecorator implements CatalogSourceInterface
 
             $rateLimit->wait();
 
-            // the fetch happens here — only AFTER the token was granted
-            $started ? $inner->next() : $inner->rewind();
-            $started = true;
+            // the inner source is created only AFTER the token was granted;
+            // for a generator, the actual fetch happens on rewind()/next()
+            if ($inner === null) {
+                $inner = $this->inner->pull();
+                $inner->rewind();
+            } else {
+                $inner->next();
+            }
 
             if (!$inner->valid()) {
                 break;
