@@ -13,6 +13,12 @@ use Symfony\Component\RateLimiter\RateLimiterFactory;
  * (symfony/rate-limiter + RedisStore). The pull is the one place allowed to
  * wait — a short wait is fine, a very long one (S2's 10-minute window) aborts
  * with a clear "re-run later" instead of blocking the batch.
+ *
+ * The token is reserved BEFORE the inner generator advances: the adapter's
+ * HTTP fetch happens on rewind()/next(), so checking afterwards would let the
+ * first page of every pull bypass the cadence — and S2 (one page = the whole
+ * XML dump) would fetch the entire dump before aborting. Manual
+ * rewind/next/valid/current plumbing instead of foreach on purpose.
  */
 final class SupplierRateLimitDecorator implements CatalogSourceInterface
 {
@@ -28,8 +34,10 @@ final class SupplierRateLimitDecorator implements CatalogSourceInterface
     public function pull(): iterable
     {
         $limiter = $this->limiterFactory->create();
+        $inner = $this->inner->pull();
+        $started = false;
 
-        foreach ($this->inner->pull() as $page) {
+        while (true) {
             $rateLimit = $limiter->reserve(1);
 
             if ($rateLimit->getWaitDuration() > self::MAX_WAIT_SECONDS) {
@@ -44,7 +52,15 @@ final class SupplierRateLimitDecorator implements CatalogSourceInterface
 
             $rateLimit->wait();
 
-            yield $page;
+            // the fetch happens here — only AFTER the token was granted
+            $started ? $inner->next() : $inner->rewind();
+            $started = true;
+
+            if (!$inner->valid()) {
+                break;
+            }
+
+            yield $inner->current();
         }
     }
 }

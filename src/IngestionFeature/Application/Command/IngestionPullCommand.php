@@ -61,7 +61,7 @@ final class IngestionPullCommand extends Command
 
             return self::SUCCESS;
         } catch (\Throwable $e) {
-            $output->writeln(sprintf('<error>%s</error>', $e->getMessage()));
+            $output->writeln(sprintf('<error>Ingestion failure: %s</error>', $e->getMessage()));
 
             return self::FAILURE;
         } finally {
