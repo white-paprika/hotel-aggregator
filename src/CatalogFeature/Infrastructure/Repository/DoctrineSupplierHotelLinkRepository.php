@@ -7,6 +7,7 @@ namespace App\CatalogFeature\Infrastructure\Repository;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkSnapshot;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
+use App\Shared\Infrastructure\Persistence\Doctrine\BatchInsertBuilder;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\Clock\ClockInterface;
@@ -18,6 +19,25 @@ use Symfony\Component\Clock\ClockInterface;
  */
 final class DoctrineSupplierHotelLinkRepository implements SupplierHotelLinkRepositoryInterface
 {
+    /** Single source of truth for the batch column order (upsertLww style). */
+    private const COLUMNS = [
+        'supplier_code',
+        'supplier_hotel_id',
+        'canonical_hotel_id',
+        'match_method',
+        'confidence_score',
+        'is_locked',
+        'raw_payload',
+        'linked_at',
+    ];
+
+    /** @var array<string, mixed> */
+    private const TYPES = [
+        'is_locked' => Types::BOOLEAN,
+        'raw_payload' => 'jsonb',
+        'linked_at' => Types::DATETIMETZ_IMMUTABLE,
+    ];
+
     public function __construct(
         private readonly EntityManagerInterface $entityManager,
         private readonly ClockInterface $clock,
@@ -74,44 +94,38 @@ final class DoctrineSupplierHotelLinkRepository implements SupplierHotelLinkRepo
 
     public function upsertRawMany(array $rows): void
     {
-        if ($rows === []) {
+        $batch = new BatchInsertBuilder(self::COLUMNS, self::TYPES);
+
+        foreach ($rows as $row) {
+            $batch->addRow([
+                'supplier_code' => $row->supplierCode,
+                'supplier_hotel_id' => $row->supplierHotelId,
+                'canonical_hotel_id' => null,
+                'match_method' => 'auto',
+                'confidence_score' => '1.00',
+                'is_locked' => false,
+                'raw_payload' => $row->rawPayload,
+                'linked_at' => $this->clock->now(),
+            ]);
+        }
+
+        if ($batch->isEmpty()) {
             return;
         }
 
-        $tuples = [];
-        $params = [];
-        $types = [];
-
-        foreach (array_values($rows) as $i => $row) {
-            $tuples[] = sprintf(
-                '(:code_%1$d, :hotel_%1$d, NULL, \'auto\', \'1.00\', false, :raw_%1$d, :linked_%1$d)',
-                $i,
-            );
-
-            $params += [
-                'code_' . $i => $row->supplierCode,
-                'hotel_' . $i => $row->supplierHotelId,
-                'raw_' . $i => $row->rawPayload,
-                'linked_' . $i => $this->clock->now(),
-            ];
-            $types += [
-                'raw_' . $i => 'jsonb',
-                'linked_' . $i => Types::DATETIMETZ_IMMUTABLE,
-            ];
-        }
+        [$valuesSql, $params, $types] = $batch->values();
 
         $this->entityManager->getConnection()->executeStatement(
             sprintf(
                 <<<'SQL'
-INSERT INTO supplier_hotel_links
-    (supplier_code, supplier_hotel_id, canonical_hotel_id, match_method,
-     confidence_score, is_locked, raw_payload, linked_at)
+INSERT INTO supplier_hotel_links (%s)
 VALUES %s
 ON CONFLICT (supplier_code, supplier_hotel_id) DO UPDATE SET
     raw_payload = excluded.raw_payload,
     linked_at = excluded.linked_at
 SQL,
-                implode(', ', $tuples),
+                implode(', ', $batch->columns()),
+                $valuesSql,
             ),
             $params,
             $types,

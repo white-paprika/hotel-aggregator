@@ -7,6 +7,7 @@ namespace App\IngestionFeature\Infrastructure\Repository;
 use App\IngestionFeature\Domain\Repository\ClaimedBatch;
 use App\IngestionFeature\Domain\Repository\OutboxItem;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
+use App\Shared\Infrastructure\Persistence\Doctrine\BatchInsertBuilder;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
@@ -18,6 +19,15 @@ use Symfony\Component\Uid\Uuid;
  */
 final class DoctrineOutboxRepository implements OutboxRepositoryInterface
 {
+    /** Single source of truth for the batch column order (upsertLww style). */
+    private const COLUMNS = ['id', 'message_type', 'payload', 'created_at'];
+
+    /** @var array<string, mixed> */
+    private const TYPES = [
+        'id' => Types::GUID,
+        'created_at' => Types::DATETIMETZ_IMMUTABLE,
+    ];
+
     public function __construct(
         private readonly EntityManagerInterface $entityManager,
         private readonly ClockInterface $clock,
@@ -47,33 +57,28 @@ final class DoctrineOutboxRepository implements OutboxRepositoryInterface
 
     public function appendMany(string $messageType, array $payloads): void
     {
-        if ($payloads === []) {
+        $batch = new BatchInsertBuilder(self::COLUMNS, self::TYPES);
+
+        foreach ($payloads as $payload) {
+            $batch->addRow([
+                'id' => (string) Uuid::v7(),
+                'message_type' => $messageType,
+                'payload' => $payload,
+                'created_at' => $this->clock->now(),
+            ]);
+        }
+
+        if ($batch->isEmpty()) {
             return;
         }
 
-        $tuples = [];
-        $params = [];
-        $types = [];
-
-        foreach (array_values($payloads) as $i => $payload) {
-            $tuples[] = sprintf('(:id_%1$d, :type_%1$d, :payload_%1$d, :created_%1$d)', $i);
-
-            $params += [
-                'id_' . $i => (string) Uuid::v7(),
-                'type_' . $i => $messageType,
-                'payload_' . $i => $payload,
-                'created_' . $i => $this->clock->now(),
-            ];
-            $types += [
-                'id_' . $i => Types::GUID,
-                'created_' . $i => Types::DATETIMETZ_IMMUTABLE,
-            ];
-        }
+        [$valuesSql, $params, $types] = $batch->values();
 
         $this->entityManager->getConnection()->executeStatement(
             sprintf(
-                'INSERT INTO outbox_messages (id, message_type, payload, created_at) VALUES %s',
-                implode(', ', $tuples),
+                'INSERT INTO outbox_messages (%s) VALUES %s',
+                implode(', ', $batch->columns()),
+                $valuesSql,
             ),
             $params,
             $types,
