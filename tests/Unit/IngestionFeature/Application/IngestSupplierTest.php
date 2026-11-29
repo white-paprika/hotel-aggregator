@@ -18,64 +18,16 @@ use Psr\Log\NullLogger;
 
 /**
  * C4: the pull is the payload normalization point — unbounded supplier fields
- * are capped BEFORE the event reaches the outbox/AMQP.
+ * are capped BEFORE the event reaches the outbox/AMQP. Phase A+B: the pull
+ * batches — one transaction per PAGE, with multi-row upsertRawMany/appendMany.
  */
 final class IngestSupplierTest extends TestCase
 {
     public function testCapsUnboundedPayloadBeforeEnqueueing(): void
     {
-        $outbox = new class implements OutboxRepositoryInterface {
-            public string $lastPayload = '';
-
-            public function append(string $messageType, string $payload): string
-            {
-                $this->lastPayload = $payload;
-
-                return 'outbox-id';
-            }
-
-            public function claimLocked(int $limit, int $claimExpirySeconds): ClaimedBatch
-            {
-                return new ClaimedBatch([], 0);
-            }
-
-            public function markPublished(array $ids): int
-            {
-                return 0;
-            }
-
-            public function renewClaim(array $ids): void
-            {
-            }
-        };
-
-        $unitOfWork = new class implements UnitOfWorkInterface {
-            public function transactional(callable $operation): mixed
-            {
-                return $operation();
-            }
-        };
-
-        $links = new class implements SupplierHotelLinkRepositoryInterface {
-            public function find(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
-            {
-                return null;
-            }
-
-            public function findForUpdate(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
-            {
-                return null;
-            }
-
-            public function upsertRaw(string $supplierCode, string $supplierHotelId, array $rawPayload): void
-            {
-            }
-
-            public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, array $rawPayload): void
-            {
-            }
-        };
-
+        $outbox = $this->outbox();
+        $unitOfWork = $this->unitOfWork();
+        $links = $this->links();
         $source = new class implements CatalogSourceInterface {
             public function pull(): iterable
             {
@@ -108,10 +60,169 @@ final class IngestSupplierTest extends TestCase
         $ingest = new IngestSupplier($unitOfWork, $links, $outbox, new NullLogger());
         self::assertSame(1, $ingest->ingest('s1', $source));
 
-        $event = unserialize($outbox->lastPayload, ['allowed_classes' => true]);
+        self::assertCount(1, $outbox->payloads);
+        $event = unserialize($outbox->payloads[0], ['allowed_classes' => true]);
         self::assertInstanceOf(NormalizedHotelEvent::class, $event);
 
         self::assertSame(10_000, mb_strlen($event->description ?? ''));
         self::assertCount(20, $event->photos);
+    }
+
+    public function testBatchesOneTransactionPerPage(): void
+    {
+        $outbox = $this->outbox();
+        $unitOfWork = $this->unitOfWork();
+        $links = new class implements SupplierHotelLinkRepositoryInterface {
+            public int $batches = 0;
+            public int $rowsInLastBatch = 0;
+
+            public function find(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
+            {
+                return null;
+            }
+
+            public function findForUpdate(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
+            {
+                return null;
+            }
+
+            public function upsertRaw(string $supplierCode, string $supplierHotelId, array $rawPayload): void
+            {
+            }
+
+            public function upsertRawMany(array $rows): void
+            {
+                ++$this->batches;
+                $this->rowsInLastBatch = count($rows);
+            }
+
+            public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, array $rawPayload): void
+            {
+            }
+        };
+
+        $source = new class implements CatalogSourceInterface {
+            public function pull(): iterable
+            {
+                yield $this->hotels('a', 'b');     // page 1
+                yield $this->hotels('c');          // page 2
+            }
+
+            /**
+             * @return list<NormalizedHotel>
+             */
+            private function hotels(string ...$ids): array
+            {
+                return array_map(
+                    fn (string $id): NormalizedHotel => new NormalizedHotel(
+                        supplierCode: 's1',
+                        supplierHotelId: 'S1-H-0000' . $id,
+                        name: 'Hotel',
+                        city: 'Moscow',
+                        address: null,
+                        latitude: '55.7',
+                        longitude: '37.6',
+                        starRating: 4,
+                        description: null,
+                        checkInTime: null,
+                        checkOutTime: null,
+                        photos: [],
+                        amenities: [],
+                        rooms: [],
+                        updatedAt: new \DateTimeImmutable('2026-01-01T00:10:03Z'),
+                        rawPayload: ['name' => 'Hotel'],
+                    ),
+                    $ids,
+                );
+            }
+        };
+
+        $ingest = new IngestSupplier($unitOfWork, $links, $outbox, new NullLogger());
+        self::assertSame(3, $ingest->ingest('s1', $source));
+
+        self::assertSame(2, $unitOfWork->transactions);          // one tx per PAGE, not per hotel
+        self::assertSame(2, $links->batches);                    // upsertRawMany per page
+        self::assertCount(3, $outbox->payloads);                 // all events appended
+    }
+
+    /**
+     * @return OutboxRepositoryInterface&object{payloads: list<string>}
+     */
+    private function outbox(): OutboxRepositoryInterface
+    {
+        return new class implements OutboxRepositoryInterface {
+            /** @var list<string> */
+            public array $payloads = [];
+
+            public function append(string $messageType, string $payload): string
+            {
+                $this->payloads[] = $payload;
+
+                return 'outbox-id';
+            }
+
+            public function appendMany(string $messageType, array $payloads): void
+            {
+                array_push($this->payloads, ...array_values($payloads));
+            }
+
+            public function claimLocked(int $limit, int $claimExpirySeconds): ClaimedBatch
+            {
+                return new ClaimedBatch([], 0);
+            }
+
+            public function markPublished(array $ids): int
+            {
+                return 0;
+            }
+
+            public function renewClaim(array $ids): void
+            {
+            }
+        };
+    }
+
+    /**
+     * @return UnitOfWorkInterface&object{transactions: int}
+     */
+    private function unitOfWork(): UnitOfWorkInterface
+    {
+        return new class implements UnitOfWorkInterface {
+            public int $transactions = 0;
+
+            public function transactional(callable $operation): mixed
+            {
+                ++$this->transactions;
+
+                return $operation();
+            }
+        };
+    }
+
+    private function links(): SupplierHotelLinkRepositoryInterface
+    {
+        return new class implements SupplierHotelLinkRepositoryInterface {
+            public function find(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
+            {
+                return null;
+            }
+
+            public function findForUpdate(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
+            {
+                return null;
+            }
+
+            public function upsertRaw(string $supplierCode, string $supplierHotelId, array $rawPayload): void
+            {
+            }
+
+            public function upsertRawMany(array $rows): void
+            {
+            }
+
+            public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, array $rawPayload): void
+            {
+            }
+        };
     }
 }

@@ -66,27 +66,49 @@ final class DoctrineSupplierHotelLinkRepository implements SupplierHotelLinkRepo
 
     public function upsertRaw(string $supplierCode, string $supplierHotelId, array $rawPayload): void
     {
+        $this->upsertRawMany([
+            ['supplierCode' => $supplierCode, 'supplierHotelId' => $supplierHotelId, 'rawPayload' => $rawPayload],
+        ]);
+    }
+
+    public function upsertRawMany(array $rows): void
+    {
+        if ($rows === []) {
+            return;
+        }
+
+        $values = [];
+        $params = [];
+        $types = [];
+
+        foreach (array_values($rows) as $i => $row) {
+            $values[] = sprintf(
+                '(:code_%d, :hotel_%d, NULL, \'auto\', \'1.00\', false, :raw_%d, :linked_%d)',
+                $i, $i, $i, $i,
+            );
+            $params['code_' . $i] = $row['supplierCode'];
+            $params['hotel_' . $i] = $row['supplierHotelId'];
+            $params['raw_' . $i] = $row['rawPayload'];
+            $params['linked_' . $i] = $this->clock->now();
+            $types['raw_' . $i] = 'jsonb';
+            $types['linked_' . $i] = Types::DATETIMETZ_IMMUTABLE;
+        }
+
         $this->entityManager->getConnection()->executeStatement(
-            <<<'SQL'
+            sprintf(
+                <<<'SQL'
 INSERT INTO supplier_hotel_links
     (supplier_code, supplier_hotel_id, canonical_hotel_id, match_method,
      confidence_score, is_locked, raw_payload, linked_at)
-VALUES
-    (:supplier_code, :supplier_hotel_id, NULL, 'auto', '1.00', false, :raw_payload, :linked_at)
+VALUES %s
 ON CONFLICT (supplier_code, supplier_hotel_id) DO UPDATE SET
     raw_payload = excluded.raw_payload,
     linked_at = excluded.linked_at
 SQL,
-            [
-                'supplier_code' => $supplierCode,
-                'supplier_hotel_id' => $supplierHotelId,
-                'raw_payload' => $rawPayload,
-                'linked_at' => $this->clock->now(),
-            ],
-            [
-                'raw_payload' => 'jsonb',
-                'linked_at' => Types::DATETIMETZ_IMMUTABLE,
-            ],
+                implode(', ', $values),
+            ),
+            $params,
+            $types,
         );
     }
 

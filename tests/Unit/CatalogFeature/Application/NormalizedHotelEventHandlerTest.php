@@ -109,6 +109,10 @@ final class NormalizedHotelEventHandlerTest extends TestCase
             {
             }
 
+            public function upsertRawMany(array $rows): void
+            {
+            }
+
             public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, array $rawPayload): void
             {
             }
@@ -262,6 +266,10 @@ final class NormalizedHotelEventHandlerTest extends TestCase
             }
 
             public function upsertRaw(string $supplierCode, string $supplierHotelId, array $rawPayload): void
+            {
+            }
+
+            public function upsertRawMany(array $rows): void
             {
             }
 

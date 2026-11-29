@@ -35,6 +35,10 @@ final class OutboxRelayTest extends TestCase
                 return 'id';
             }
 
+            public function appendMany(string $messageType, array $payloads): void
+            {
+            }
+
             public function claimLocked(int $limit, int $claimExpirySeconds): ClaimedBatch
             {
                 throw new \RuntimeException('connection refused');
@@ -71,6 +75,10 @@ final class OutboxRelayTest extends TestCase
             public function append(string $messageType, string $payload): string
             {
                 return 'id';
+            }
+
+            public function appendMany(string $messageType, array $payloads): void
+            {
             }
 
             public function claimLocked(int $limit, int $claimExpirySeconds): ClaimedBatch

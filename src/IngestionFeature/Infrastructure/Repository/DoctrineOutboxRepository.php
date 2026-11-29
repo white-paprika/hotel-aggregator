@@ -45,6 +45,36 @@ final class DoctrineOutboxRepository implements OutboxRepositoryInterface
         return $id;
     }
 
+    public function appendMany(string $messageType, array $payloads): void
+    {
+        if ($payloads === []) {
+            return;
+        }
+
+        $values = [];
+        $params = [];
+        $types = [];
+
+        foreach (array_values($payloads) as $i => $payload) {
+            $values[] = sprintf('(:id_%d, :type_%d, :payload_%d, :created_%d)', $i, $i, $i, $i);
+            $params['id_' . $i] = (string) Uuid::v7();
+            $params['type_' . $i] = $messageType;
+            $params['payload_' . $i] = $payload;
+            $params['created_' . $i] = $this->clock->now();
+            $types['id_' . $i] = Types::GUID;
+            $types['created_' . $i] = Types::DATETIMETZ_IMMUTABLE;
+        }
+
+        $this->entityManager->getConnection()->executeStatement(
+            sprintf(
+                'INSERT INTO outbox_messages (id, message_type, payload, created_at) VALUES %s',
+                implode(', ', $values),
+            ),
+            $params,
+            $types,
+        );
+    }
+
     public function claimLocked(int $limit, int $claimExpirySeconds): ClaimedBatch
     {
         $connection = $this->entityManager->getConnection();

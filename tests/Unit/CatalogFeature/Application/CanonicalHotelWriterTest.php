@@ -195,6 +195,10 @@ final class CanonicalHotelWriterTest extends TestCase
             {
             }
 
+            public function upsertRawMany(array $rows): void
+            {
+            }
+
             public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, array $rawPayload): void
             {
             }

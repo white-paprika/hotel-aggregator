@@ -14,10 +14,12 @@ use Psr\Log\LoggerInterface;
 use Symfony\Component\Uid\Uuid;
 
 /**
- * Stage A use case: for every pulled hotel, in ONE transaction — upsert the
- * raw snapshot into the provenance bridge and append the small normalized
- * event to the transactional outbox. The relay publishes the outbox to
- * RabbitMQ (at-least-once; the consumer's inbox dedupes).
+ * Stage A use case: per PAGE of pulled hotels, in ONE transaction — upsert
+ * the raw snapshots into the provenance bridge (multi-row) and append the
+ * normalized events to the transactional outbox (multi-row). The relay
+ * publishes the outbox to RabbitMQ (at-least-once; the consumer's inbox
+ * dedupes). A failed page transaction rolls the whole page back and the
+ * next pull re-fetches it from the supplier cursor — idempotent by design.
  *
  * This is the payload normalization point (C4): unbounded supplier fields are
  * capped HERE, so the outbox/AMQP never carries an oversized message.
@@ -41,21 +43,28 @@ final class IngestSupplier
         $enqueued = 0;
 
         foreach ($source->pull() as $page) {
-            foreach ($page as $hotel) {
-                $event = $this->toEvent($hotel);
+            $events = array_map(
+                fn (NormalizedHotel $hotel): NormalizedHotelEvent => $this->toEvent($hotel),
+                $page,
+            );
 
-                $this->unitOfWork->transactional(function () use ($hotel, $event): void {
-                    $this->supplierHotelLinkRepository->upsertRaw(
-                        $hotel->supplierCode,
-                        $hotel->supplierHotelId,
-                        $hotel->rawPayload,
-                    );
+            $this->unitOfWork->transactional(function () use ($page, $events): void {
+                $this->supplierHotelLinkRepository->upsertRawMany(array_map(
+                    static fn (NormalizedHotel $hotel): array => [
+                        'supplierCode' => $hotel->supplierCode,
+                        'supplierHotelId' => $hotel->supplierHotelId,
+                        'rawPayload' => $hotel->rawPayload,
+                    ],
+                    $page,
+                ));
 
-                    $this->outbox->append(NormalizedHotelEvent::class, serialize($event));
-                });
+                $this->outbox->appendMany(NormalizedHotelEvent::class, array_map(
+                    static fn (NormalizedHotelEvent $event): string => serialize($event),
+                    $events,
+                ));
+            });
 
-                ++$enqueued;
-            }
+            $enqueued += count($page);
         }
 
         return $enqueued;

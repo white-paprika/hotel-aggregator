@@ -14,6 +14,14 @@ interface OutboxRepositoryInterface
     public function append(string $messageType, string $payload): string;
 
     /**
+     * Batch append: one multi-VALUES INSERT for the whole page. All rows share
+     * the message type; ids are generated in the same statement.
+     *
+     * @param list<string> $payloads serialized messages
+     */
+    public function appendMany(string $messageType, array $payloads): void;
+
+    /**
      * Claims claimable rows — pending AND unclaimed, or whose lease expired —
      * and stamps their claimed_at lease. Must run in a short transaction:
      * FOR UPDATE SKIP LOCKED, so several relays never take the same rows.
