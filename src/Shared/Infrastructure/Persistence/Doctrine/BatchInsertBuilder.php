@@ -47,11 +47,7 @@ final class BatchInsertBuilder
         return $this->columns;
     }
 
-    /**
-     * @return array{0: string, 1: array<string, mixed>, 2: array<string, mixed>}
-     *         [VALUES clause, bound params, DBAL types]
-     */
-    public function values(): array
+    public function values(): BatchInsertValues
     {
         $tuples = [];
         $params = [];
@@ -77,6 +73,6 @@ final class BatchInsertBuilder
             $tuples[] = '(' . implode(', ', $bindings) . ')';
         }
 
-        return [implode(', ', $tuples), $params, $types];
+        return new BatchInsertValues(implode(', ', $tuples), $params, $types);
     }
 }

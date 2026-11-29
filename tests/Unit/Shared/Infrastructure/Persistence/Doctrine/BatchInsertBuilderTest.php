@@ -20,13 +20,13 @@ final class BatchInsertBuilderTest extends TestCase
         self::assertSame(['a', 'b'], $batch->columns());
         self::assertFalse($batch->isEmpty());
 
-        [$valuesSql, $params, $types] = $batch->values();
+        $values = $batch->values();
 
-        self::assertSame('(:a_0, :b_0), (:a_1, :b_1)', $valuesSql);
-        self::assertSame('v1', $params['a_0']);
-        self::assertSame('v4', $params['b_1']);
-        self::assertSame(Types::GUID, $types['a_1']);
-        self::assertArrayNotHasKey('b_0', $types); // no type declared for b
+        self::assertSame('(:a_0, :b_0), (:a_1, :b_1)', $values->sql);
+        self::assertSame('v1', $values->params['a_0']);
+        self::assertSame('v4', $values->params['b_1']);
+        self::assertSame(Types::GUID, $values->types['a_1']);
+        self::assertArrayNotHasKey('b_0', $values->types); // no type declared for b
     }
 
     public function testEmptyBatchIsEmpty(): void
@@ -34,7 +34,7 @@ final class BatchInsertBuilderTest extends TestCase
         $batch = new BatchInsertBuilder(['a']);
 
         self::assertTrue($batch->isEmpty());
-        self::assertSame('', $batch->values()[0]);
+        self::assertSame('', $batch->values()->sql);
     }
 
     public function testMissingColumnFailsLoudly(): void

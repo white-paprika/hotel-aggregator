@@ -92,6 +92,9 @@ final class DoctrineSupplierHotelLinkRepository implements SupplierHotelLinkRepo
         ]);
     }
 
+    /**
+     * @param SupplierHotelLinkSnapshot[] $rows
+     */
     public function upsertRawMany(array $rows): void
     {
         $batch = new BatchInsertBuilder(self::COLUMNS, self::TYPES);
@@ -113,7 +116,7 @@ final class DoctrineSupplierHotelLinkRepository implements SupplierHotelLinkRepo
             return;
         }
 
-        [$valuesSql, $params, $types] = $batch->values();
+        $values = $batch->values();
 
         $this->entityManager->getConnection()->executeStatement(
             sprintf(
@@ -125,10 +128,10 @@ ON CONFLICT (supplier_code, supplier_hotel_id) DO UPDATE SET
     linked_at = excluded.linked_at
 SQL,
                 implode(', ', $batch->columns()),
-                $valuesSql,
+                $values->sql,
             ),
-            $params,
-            $types,
+            $values->params,
+            $values->types,
         );
     }
 

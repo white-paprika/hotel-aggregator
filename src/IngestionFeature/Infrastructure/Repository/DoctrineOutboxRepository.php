@@ -72,16 +72,16 @@ final class DoctrineOutboxRepository implements OutboxRepositoryInterface
             return;
         }
 
-        [$valuesSql, $params, $types] = $batch->values();
+        $values = $batch->values();
 
         $this->entityManager->getConnection()->executeStatement(
             sprintf(
                 'INSERT INTO outbox_messages (%s) VALUES %s',
                 implode(', ', $batch->columns()),
-                $valuesSql,
+                $values->sql,
             ),
-            $params,
-            $types,
+            $values->params,
+            $values->types,
         );
     }
 
