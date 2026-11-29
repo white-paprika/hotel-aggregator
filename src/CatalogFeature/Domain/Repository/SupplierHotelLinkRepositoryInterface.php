@@ -31,7 +31,7 @@ interface SupplierHotelLinkRepositoryInterface
      * Batch variant of upsertRaw — one multi-VALUES INSERT … ON CONFLICT for a
      * whole page of pulled hotels.
      *
-     * @param list<array{supplierCode: string, supplierHotelId: string, rawPayload: array<string, mixed>}> $rows
+     * @param list<SupplierHotelLinkSnapshot> $rows
      */
     public function upsertRawMany(array $rows): void;
 

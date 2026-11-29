@@ -6,6 +6,7 @@ namespace App\IngestionFeature\Application;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
+use App\CatalogFeature\Domain\Repository\SupplierHotelLinkSnapshot;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
@@ -50,11 +51,11 @@ final class IngestSupplier
 
             $this->unitOfWork->transactional(function () use ($page, $events): void {
                 $this->supplierHotelLinkRepository->upsertRawMany(array_map(
-                    static fn (NormalizedHotel $hotel): array => [
-                        'supplierCode' => $hotel->supplierCode,
-                        'supplierHotelId' => $hotel->supplierHotelId,
-                        'rawPayload' => $hotel->rawPayload,
-                    ],
+                    static fn (NormalizedHotel $hotel): SupplierHotelLinkSnapshot => new SupplierHotelLinkSnapshot(
+                        $hotel->supplierCode,
+                        $hotel->supplierHotelId,
+                        $hotel->rawPayload,
+                    ),
                     $page,
                 ));
 

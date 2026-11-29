@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\CatalogFeature\Infrastructure\Repository;
 
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
+use App\CatalogFeature\Domain\Repository\SupplierHotelLinkSnapshot;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
@@ -67,7 +68,7 @@ final class DoctrineSupplierHotelLinkRepository implements SupplierHotelLinkRepo
     public function upsertRaw(string $supplierCode, string $supplierHotelId, array $rawPayload): void
     {
         $this->upsertRawMany([
-            ['supplierCode' => $supplierCode, 'supplierHotelId' => $supplierHotelId, 'rawPayload' => $rawPayload],
+            new SupplierHotelLinkSnapshot($supplierCode, $supplierHotelId, $rawPayload),
         ]);
     }
 
@@ -86,9 +87,9 @@ final class DoctrineSupplierHotelLinkRepository implements SupplierHotelLinkRepo
                 '(:code_%d, :hotel_%d, NULL, \'auto\', \'1.00\', false, :raw_%d, :linked_%d)',
                 $i, $i, $i, $i,
             );
-            $params['code_' . $i] = $row['supplierCode'];
-            $params['hotel_' . $i] = $row['supplierHotelId'];
-            $params['raw_' . $i] = $row['rawPayload'];
+            $params['code_' . $i] = $row->supplierCode;
+            $params['hotel_' . $i] = $row->supplierHotelId;
+            $params['raw_' . $i] = $row->rawPayload;
             $params['linked_' . $i] = $this->clock->now();
             $types['raw_' . $i] = 'jsonb';
             $types['linked_' . $i] = Types::DATETIMETZ_IMMUTABLE;
