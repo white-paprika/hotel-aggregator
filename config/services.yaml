@@ -74,6 +74,10 @@ services:
         arguments:
             $integrationLogger: '@monolog.logger.integration'
 
+    App\IngestionFeature\Infrastructure\Messenger\Outbox\OutboxPayloadDecoder:
+        arguments:
+            $maxPayloadBytes: '%env(int:RELAY_MAX_PAYLOAD_BYTES)%'
+
     App\IngestionFeature\Infrastructure\Messenger\Outbox\OutboxMessagePublisher:
         arguments:
             $sender: '@messenger.transport.ingestion'
@@ -96,6 +100,7 @@ services:
             $renewalIntervalSeconds: '%env(float:RELAY_RENEWAL_INTERVAL_SECONDS)%'
             $connectTimeoutSeconds: '%env(int:MESSENGER_CONNECT_TIMEOUT)%'
             $writeTimeoutSeconds: '%env(int:MESSENGER_WRITE_TIMEOUT)%'
+            $maxMemoryBytes: '%env(int:RELAY_MAX_MEMORY_BYTES)%'
 
     App\IngestionFeature\Application\SupplierCatalogSources:
         arguments:

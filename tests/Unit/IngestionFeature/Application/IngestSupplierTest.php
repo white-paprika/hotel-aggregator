@@ -10,6 +10,7 @@ use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\Application\IngestSupplier;
 use App\IngestionFeature\Domain\NormalizedHotel;
+use App\IngestionFeature\Domain\Repository\ClaimedBatch;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use PHPUnit\Framework\TestCase;
@@ -33,9 +34,9 @@ final class IngestSupplierTest extends TestCase
                 return 'outbox-id';
             }
 
-            public function claimLocked(int $limit, int $claimExpirySeconds): array
+            public function claimLocked(int $limit, int $claimExpirySeconds): ClaimedBatch
             {
-                return [];
+                return new ClaimedBatch([], 0);
             }
 
             public function markPublished(array $ids): int

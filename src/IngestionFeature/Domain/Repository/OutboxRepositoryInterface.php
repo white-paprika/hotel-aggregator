@@ -19,10 +19,8 @@ interface OutboxRepositoryInterface
      * FOR UPDATE SKIP LOCKED, so several relays never take the same rows.
      * Expiry is computed with the DATABASE clock (SQL-side now()) to avoid
      * app/DB clock skew.
-     *
-     * @return list<OutboxItem>
      */
-    public function claimLocked(int $limit, int $claimExpirySeconds): array;
+    public function claimLocked(int $limit, int $claimExpirySeconds): ClaimedBatch;
 
     /**
      * Marks the given ids as published (one batch statement).

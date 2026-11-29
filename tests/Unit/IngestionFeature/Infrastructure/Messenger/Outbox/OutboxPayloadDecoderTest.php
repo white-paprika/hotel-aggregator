@@ -10,11 +10,21 @@ use PHPUnit\Framework\TestCase;
 
 final class OutboxPayloadDecoderTest extends TestCase
 {
+    public function testOversizedPayloadIsCorruptBeforeDecoding(): void
+    {
+        $decoded = (new OutboxPayloadDecoder(maxPayloadBytes: 10))->decode(str_repeat('x', 11));
+
+        self::assertTrue($decoded->isCorrupt());
+        self::assertNull($decoded->message);
+        self::assertSame('payload exceeds size limit', $decoded->problem);
+        self::assertSame('11', $decoded->reason);
+    }
+
     public function testValidEventDecodesToMessage(): void
     {
         $event = $this->event();
 
-        $decoded = (new OutboxPayloadDecoder())->decode(serialize($event));
+        $decoded = (new OutboxPayloadDecoder(1_048_576))->decode(serialize($event));
 
         self::assertFalse($decoded->isCorrupt());
         self::assertInstanceOf(NormalizedHotelEvent::class, $decoded->message);
@@ -24,7 +34,7 @@ final class OutboxPayloadDecoderTest extends TestCase
 
     public function testForeignClassIsCorrupt(): void
     {
-        $decoded = (new OutboxPayloadDecoder())->decode(serialize(new \stdClass()));
+        $decoded = (new OutboxPayloadDecoder(1_048_576))->decode(serialize(new \stdClass()));
 
         self::assertTrue($decoded->isCorrupt());
         self::assertNull($decoded->message);
@@ -33,7 +43,7 @@ final class OutboxPayloadDecoderTest extends TestCase
 
     public function testMalformedPayloadIsCorrupt(): void
     {
-        $decoded = (new OutboxPayloadDecoder())->decode('not serialized data');
+        $decoded = (new OutboxPayloadDecoder(1_048_576))->decode('not serialized data');
 
         self::assertTrue($decoded->isCorrupt());
         self::assertNull($decoded->message);
@@ -50,7 +60,7 @@ final class OutboxPayloadDecoderTest extends TestCase
             NormalizedHotelEvent::class,
         );
 
-        $decoded = (new OutboxPayloadDecoder())->decode($payload);
+        $decoded = (new OutboxPayloadDecoder(1_048_576))->decode($payload);
 
         self::assertTrue($decoded->isCorrupt());
         self::assertNotNull($decoded->problem);

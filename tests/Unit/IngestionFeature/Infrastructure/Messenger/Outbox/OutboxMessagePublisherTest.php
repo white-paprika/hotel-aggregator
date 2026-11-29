@@ -21,7 +21,7 @@ final class OutboxMessagePublisherTest extends TestCase
     {
         $sent = [];
         $publisher = new OutboxMessagePublisher(
-            new OutboxPayloadDecoder(),
+            new OutboxPayloadDecoder(1_048_576),
             $this->sender($sent),
             $this->logger(),
         );
@@ -37,7 +37,7 @@ final class OutboxMessagePublisherTest extends TestCase
     {
         $sent = [];
         $logger = $this->logger();
-        $publisher = new OutboxMessagePublisher(new OutboxPayloadDecoder(), $this->sender($sent), $logger);
+        $publisher = new OutboxMessagePublisher(new OutboxPayloadDecoder(1_048_576), $this->sender($sent), $logger);
 
         $outcome = $publisher->publish(new OutboxItem('id-2', serialize(new \stdClass())));
 
@@ -56,7 +56,7 @@ final class OutboxMessagePublisherTest extends TestCase
             }
         };
         $logger = $this->logger();
-        $publisher = new OutboxMessagePublisher(new OutboxPayloadDecoder(), $failing, $logger);
+        $publisher = new OutboxMessagePublisher(new OutboxPayloadDecoder(1_048_576), $failing, $logger);
 
         $outcome = $publisher->publish(new OutboxItem('id-3', serialize($this->event())));
 

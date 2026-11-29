@@ -18,10 +18,11 @@ final class DrainMetricsTest extends TestCase
         $counter = $this->counter();
         $metrics = new DrainMetrics($counter, $this->logger());
 
-        $metrics->report(DrainBatchResult::success(claimed: 3, sent: 2, dropped: 1, failed: false));
+        $metrics->report(DrainBatchResult::success(claimed: 3, reclaimed: 1, sent: 2, dropped: 1, failed: false));
 
         self::assertSame(2, $counter->metrics['ingestion.relay.published']);
         self::assertSame(1, $counter->metrics['ingestion.relay.dropped']);
+        self::assertSame(1, $counter->metrics['ingestion.relay.reclaimed']);
         self::assertArrayNotHasKey('ingestion.relay.failed', $counter->metrics);
     }
 
@@ -30,7 +31,7 @@ final class DrainMetricsTest extends TestCase
         $counter = $this->counter();
         $metrics = new DrainMetrics($counter, $this->logger());
 
-        $metrics->report(DrainBatchResult::success(claimed: 3, sent: 1, dropped: 0, failed: true));
+        $metrics->report(DrainBatchResult::success(claimed: 3, reclaimed: 0, sent: 1, dropped: 0, failed: true));
 
         self::assertSame(1, $counter->metrics['ingestion.relay.failed']);
     }
@@ -45,7 +46,7 @@ final class DrainMetricsTest extends TestCase
             }
         };
 
-        (new DrainMetrics($throwing, $logger))->report(DrainBatchResult::success(3, 3, 0, false));
+        (new DrainMetrics($throwing, $logger))->report(DrainBatchResult::success(3, 0, 3, 0, false));
 
         self::assertNotEmpty($logger->records);
         self::assertStringContainsString('Relay metrics emission failed', $logger->records[0][1]);

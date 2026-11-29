@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Tests\Unit\IngestionFeature\Infrastructure\Messenger\Outbox;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
+use App\IngestionFeature\Domain\Repository\ClaimedBatch;
 use App\IngestionFeature\Domain\Repository\OutboxItem;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
 use App\IngestionFeature\Infrastructure\Messenger\Outbox\DrainMetrics;
@@ -34,7 +35,7 @@ final class OutboxRelayTest extends TestCase
                 return 'id';
             }
 
-            public function claimLocked(int $limit, int $claimExpirySeconds): array
+            public function claimLocked(int $limit, int $claimExpirySeconds): ClaimedBatch
             {
                 throw new \RuntimeException('connection refused');
             }
@@ -72,9 +73,9 @@ final class OutboxRelayTest extends TestCase
                 return 'id';
             }
 
-            public function claimLocked(int $limit, int $claimExpirySeconds): array
+            public function claimLocked(int $limit, int $claimExpirySeconds): ClaimedBatch
             {
-                return [new OutboxItem('id-1', serialize($this->event()))];
+                return new ClaimedBatch([new OutboxItem('id-1', serialize($this->event()))], 0);
             }
 
             public function markPublished(array $ids): int
@@ -138,7 +139,7 @@ final class OutboxRelayTest extends TestCase
                 }
             },
             $outbox,
-            new OutboxMessagePublisher(new OutboxPayloadDecoder(), $sender, $logger),
+            new OutboxMessagePublisher(new OutboxPayloadDecoder(1_048_576), $sender, $logger),
             new DrainMetrics($counter, $logger),
             $logger,
             30,

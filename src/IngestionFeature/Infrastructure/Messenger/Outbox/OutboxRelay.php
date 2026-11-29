@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\IngestionFeature\Infrastructure\Messenger\Outbox;
 
+use App\IngestionFeature\Domain\Repository\ClaimedBatch;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use Psr\Log\LoggerInterface;
@@ -66,10 +67,12 @@ final class OutboxRelay
     private function drainBatch(int $limit, ?\Closure $shouldStop): DrainBatchResult
     {
         try {
-            $items = $this->claim($limit);
+            $claimed = $this->claim($limit);
         } catch (\Throwable $e) {
             return DrainBatchResult::failure('claim: ' . $e->getMessage());
         }
+
+        $items = $claimed->items;
 
         $lease = BatchLease::forItems($items, $this->renewalIntervalSeconds);
 
@@ -117,16 +120,16 @@ final class OutboxRelay
             return DrainBatchResult::failure('mark: ' . $e->getMessage());
         }
 
-        $batch = DrainBatchResult::success(count($items), $sent, $dropped, $failed);
+        $batch = DrainBatchResult::success(count($items), $claimed->reclaimed, $sent, $dropped, $failed);
         $this->metrics->report($batch);
 
         return $batch;
     }
 
-    private function claim(int $limit): array
+    private function claim(int $limit): ClaimedBatch
     {
         return $this->unitOfWork->transactional(
-            fn (): array => $this->outboxRepository->claimLocked($limit, $this->claimExpirySeconds),
+            fn (): ClaimedBatch => $this->outboxRepository->claimLocked($limit, $this->claimExpirySeconds),
         );
     }
 

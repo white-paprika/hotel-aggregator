@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Tests\Functional\Ingestion;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
+use App\IngestionFeature\Domain\Repository\ClaimedBatch;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
 use App\Shared\Domain\Port\CounterInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
@@ -198,12 +199,12 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
         // lease, renewClaim advances it
         $outbox->append(NormalizedHotelEvent::class, serialize($this->event('S1-H-000016', '2026-01-01T00:10:03Z')));
 
-        $items = $this->claim($outbox, self::FRESH);
-        self::assertCount(1, $items);
+        $claimed = $this->claim($outbox, self::FRESH);
+        self::assertCount(1, $claimed->items);
 
         $first = $this->claimedAtOfFirstPending();
         usleep(1_100_000); // past the second-precision lease stamp
-        $outbox->renewClaim([$items[0]->id]);
+        $outbox->renewClaim([$claimed->items[0]->id]);
 
         $second = $this->claimedAtOfFirstPending();
         self::assertNotNull($first);
@@ -220,7 +221,7 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
         return new OutboxRelay(
             static::getContainer()->get(UnitOfWorkInterface::class),
             $outbox,
-            new OutboxMessagePublisher(new OutboxPayloadDecoder(), $sender, new NullLogger()),
+            new OutboxMessagePublisher(new OutboxPayloadDecoder(1_048_576), $sender, new NullLogger()),
             new DrainMetrics($counter ?? $this->counter(), new NullLogger()),
             new NullLogger(),
             $expiry,
@@ -264,12 +265,12 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
     }
 
     /**
-     * @return list<\App\IngestionFeature\Domain\Repository\OutboxItem>
+     * @return \App\IngestionFeature\Domain\Repository\ClaimedBatch
      */
-    private function claim(OutboxRepositoryInterface $outbox, int $expiry): array
+    private function claim(OutboxRepositoryInterface $outbox, int $expiry): ClaimedBatch
     {
         return static::getContainer()->get(UnitOfWorkInterface::class)->transactional(
-            fn (): array => $outbox->claimLocked(10, $expiry),
+            fn (): ClaimedBatch => $outbox->claimLocked(10, $expiry),
         );
     }
 

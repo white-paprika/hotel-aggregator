@@ -27,6 +27,7 @@ final class DrainMetrics
                 'published' => $batch->sent,
                 'dropped' => $batch->dropped,
                 'failed' => (int) $batch->failed,
+                'reclaimed' => $batch->reclaimed,
             ] as $name => $delta) {
                 if ($delta > 0) {
                     $this->counter->increment('ingestion.relay.' . $name, $delta);

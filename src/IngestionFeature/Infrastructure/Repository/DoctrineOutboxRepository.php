@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\IngestionFeature\Infrastructure\Repository;
 
+use App\IngestionFeature\Domain\Repository\ClaimedBatch;
 use App\IngestionFeature\Domain\Repository\OutboxItem;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
 use Doctrine\DBAL\ArrayParameterType;
@@ -44,13 +45,13 @@ final class DoctrineOutboxRepository implements OutboxRepositoryInterface
         return $id;
     }
 
-    public function claimLocked(int $limit, int $claimExpirySeconds): array
+    public function claimLocked(int $limit, int $claimExpirySeconds): ClaimedBatch
     {
         $connection = $this->entityManager->getConnection();
 
         $rows = $connection->executeQuery(
             <<<'SQL'
-SELECT id, payload FROM outbox_messages
+SELECT id, payload, (claimed_at IS NOT NULL) AS expired FROM outbox_messages
 WHERE published_at IS NULL
   AND (claimed_at IS NULL OR claimed_at < now() - :expiry * interval '1 second')
 ORDER BY created_at ASC
@@ -68,7 +69,7 @@ SQL,
         )->fetchAllAssociative();
 
         if ($rows === []) {
-            return [];
+            return new ClaimedBatch([], 0);
         }
 
         $ids = array_map(static fn (array $row): string => (string) $row['id'], $rows);
@@ -79,10 +80,17 @@ SQL,
             ['ids' => ArrayParameterType::STRING],
         );
 
-        return array_map(
+        $items = array_map(
             static fn (array $row): OutboxItem => new OutboxItem((string) $row['id'], (string) $row['payload']),
             $rows,
         );
+
+        $reclaimed = count(array_filter(
+            $rows,
+            static fn (array $row): bool => (bool) $row['expired'],
+        ));
+
+        return new ClaimedBatch($items, $reclaimed);
     }
 
     public function markPublished(array $ids): int

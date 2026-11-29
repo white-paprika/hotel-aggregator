@@ -14,8 +14,18 @@ use App\CatalogFeature\API\Event\NormalizedHotelEvent;
  */
 final class OutboxPayloadDecoder
 {
+    public function __construct(private readonly int $maxPayloadBytes)
+    {
+    }
+
     public function decode(string $payload): DecodeResult
     {
+        // a single fat row must not be allowed to blow the relay's memory:
+        // the pull caps sizes, but outbox rows are DB data — guard anyway
+        if (strlen($payload) > $this->maxPayloadBytes) {
+            return DecodeResult::corrupt('payload exceeds size limit', (string) strlen($payload));
+        }
+
         try {
             // @ suppresses unserialize warnings: corrupt bytes return false
             // (handled by the instanceof guard below) instead of polluting logs

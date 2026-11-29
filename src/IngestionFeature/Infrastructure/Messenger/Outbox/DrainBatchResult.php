@@ -13,6 +13,7 @@ final class DrainBatchResult
 {
     private function __construct(
         public readonly int $claimed,
+        public readonly int $reclaimed,
         public readonly int $sent,
         public readonly int $dropped,
         public readonly bool $failed,
@@ -20,14 +21,14 @@ final class DrainBatchResult
     ) {
     }
 
-    public static function success(int $claimed, int $sent, int $dropped, bool $failed): self
+    public static function success(int $claimed, int $reclaimed, int $sent, int $dropped, bool $failed): self
     {
-        return new self($claimed, $sent, $dropped, $failed, null);
+        return new self($claimed, $reclaimed, $sent, $dropped, $failed, null);
     }
 
     public static function failure(string $reason): self
     {
-        return new self(0, 0, 0, false, $reason);
+        return new self(0, 0, 0, 0, false, $reason);
     }
 
     public function failed(): bool

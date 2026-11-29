@@ -43,6 +43,7 @@ final class IngestionRelayCommand extends Command
         private readonly float $renewalIntervalSeconds,
         private readonly int $connectTimeoutSeconds,
         private readonly int $writeTimeoutSeconds,
+        private readonly int $maxMemoryBytes,
     ) {
         parent::__construct();
     }
@@ -65,9 +66,23 @@ final class IngestionRelayCommand extends Command
             if ($result->isEmpty()) {
                 usleep(self::IDLE_MICROSECONDS);
             }
+
+            // long-lived PHP processes leak slowly; recycle BEFORE the ini
+            // memory_limit turns a leak into a crash — exit 0 lets the restart
+            // policy bring a fresh relay up gracefully
+            if ($this->reachedMemoryLimit()) {
+                $output->writeln('<info>Relay memory limit reached; exiting for recycle.</info>');
+
+                return self::SUCCESS;
+            }
         }
 
         return self::SUCCESS;
+    }
+
+    private function reachedMemoryLimit(): bool
+    {
+        return memory_get_usage(true) > $this->maxMemoryBytes;
     }
 
     /**
