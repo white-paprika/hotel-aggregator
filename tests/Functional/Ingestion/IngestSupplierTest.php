@@ -49,7 +49,7 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
         $ingest = static::getContainer()->get(IngestSupplier::class);
 
         // Stage A
-        self::assertSame(1, $ingest->ingest('s1', $source));
+        self::assertSame(1, $ingest->ingest($source));
 
         // Link snapshot + outbox row committed atomically by the pull.
         self::assertSame(1, $this->countRows('supplier_hotel_links'));
