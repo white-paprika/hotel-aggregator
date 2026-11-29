@@ -24,7 +24,6 @@ namespace App\Shared\Infrastructure\Persistence\Doctrine;
  * where each placeholder is bound from params by the same `column_N` key — the
  * VALUES clause carries ONLY placeholders; the values travel separately.
  */
- */
 final class BatchInsertValues
 {
     /**
