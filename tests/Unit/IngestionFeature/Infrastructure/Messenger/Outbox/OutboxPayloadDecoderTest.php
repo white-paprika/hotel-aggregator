@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace App\Tests\Unit\IngestionFeature\Infrastructure\Messenger;
+namespace App\Tests\Unit\IngestionFeature\Infrastructure\Messenger\Outbox;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
-use App\IngestionFeature\Infrastructure\Messenger\OutboxPayloadDecoder;
+use App\IngestionFeature\Infrastructure\Messenger\Outbox\OutboxPayloadDecoder;
 use PHPUnit\Framework\TestCase;
 
 final class OutboxPayloadDecoderTest extends TestCase

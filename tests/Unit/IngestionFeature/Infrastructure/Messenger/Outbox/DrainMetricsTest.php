@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace App\Tests\Unit\IngestionFeature\Infrastructure\Messenger;
+namespace App\Tests\Unit\IngestionFeature\Infrastructure\Messenger\Outbox;
 
-use App\IngestionFeature\Infrastructure\Messenger\DrainBatchResult;
-use App\IngestionFeature\Infrastructure\Messenger\DrainMetrics;
+use App\IngestionFeature\Infrastructure\Messenger\Outbox\DrainBatchResult;
+use App\IngestionFeature\Infrastructure\Messenger\Outbox\DrainMetrics;
 use App\Shared\Domain\Port\CounterInterface;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\AbstractLogger;

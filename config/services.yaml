@@ -74,16 +74,16 @@ services:
         arguments:
             $integrationLogger: '@monolog.logger.integration'
 
-    App\IngestionFeature\Infrastructure\Messenger\OutboxMessagePublisher:
+    App\IngestionFeature\Infrastructure\Messenger\Outbox\OutboxMessagePublisher:
         arguments:
             $sender: '@messenger.transport.ingestion'
             $integrationLogger: '@monolog.logger.integration'
 
-    App\IngestionFeature\Infrastructure\Messenger\DrainMetrics:
+    App\IngestionFeature\Infrastructure\Messenger\Outbox\DrainMetrics:
         arguments:
             $integrationLogger: '@monolog.logger.integration'
 
-    App\IngestionFeature\Infrastructure\Messenger\OutboxRelay:
+    App\IngestionFeature\Infrastructure\Messenger\Outbox\OutboxRelay:
         arguments:
             $integrationLogger: '@monolog.logger.integration'
             $claimExpirySeconds: '%env(int:RELAY_CLAIM_EXPIRY_SECONDS)%'

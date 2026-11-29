@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace App\IngestionFeature\Infrastructure\Messenger;
+namespace App\IngestionFeature\Infrastructure\Messenger\Outbox;
 
 /**
  * The classified result of handling one outbox row: the message was sent,

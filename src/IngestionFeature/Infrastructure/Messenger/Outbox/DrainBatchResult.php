@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace App\IngestionFeature\Infrastructure\Messenger;
+namespace App\IngestionFeature\Infrastructure\Messenger\Outbox;
 
 /**
  * Inner (raw) result of one batch attempt: the tallies, or the exact DB step

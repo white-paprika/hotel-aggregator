@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\IngestionFeature\Application\Command;
 
-use App\IngestionFeature\Infrastructure\Messenger\OutboxRelay;
+use App\IngestionFeature\Infrastructure\Messenger\Outbox\OutboxRelay;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace App\IngestionFeature\Infrastructure\Messenger;
+namespace App\IngestionFeature\Infrastructure\Messenger\Outbox;
 
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;

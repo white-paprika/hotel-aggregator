@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace App\Tests\Unit\IngestionFeature\Infrastructure\Messenger;
+namespace App\Tests\Unit\IngestionFeature\Infrastructure\Messenger\Outbox;
 
 use App\IngestionFeature\Domain\Repository\OutboxItem;
-use App\IngestionFeature\Infrastructure\Messenger\BatchLease;
+use App\IngestionFeature\Infrastructure\Messenger\Outbox\BatchLease;
 use PHPUnit\Framework\TestCase;
 
 final class BatchLeaseTest extends TestCase

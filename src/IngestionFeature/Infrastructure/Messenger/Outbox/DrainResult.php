@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace App\IngestionFeature\Infrastructure\Messenger;
+namespace App\IngestionFeature\Infrastructure\Messenger\Outbox;
 
 /**
  * Outcome of one drain, as seen by the caller: how many rows were claimed,

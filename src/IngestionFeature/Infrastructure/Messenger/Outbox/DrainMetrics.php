@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace App\IngestionFeature\Infrastructure\Messenger;
+namespace App\IngestionFeature\Infrastructure\Messenger\Outbox;
 
 use App\Shared\Domain\Port\CounterInterface;
 use Psr\Log\LoggerInterface;

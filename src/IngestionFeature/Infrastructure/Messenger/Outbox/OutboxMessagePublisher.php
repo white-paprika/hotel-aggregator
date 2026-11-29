@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace App\IngestionFeature\Infrastructure\Messenger;
+namespace App\IngestionFeature\Infrastructure\Messenger\Outbox;
 
 use App\IngestionFeature\Domain\Repository\OutboxItem;
 use Psr\Log\LoggerInterface;

@@ -2,13 +2,13 @@
 
 declare(strict_types=1);
 
-namespace App\Tests\Unit\IngestionFeature\Infrastructure\Messenger;
+namespace App\Tests\Unit\IngestionFeature\Infrastructure\Messenger\Outbox;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\IngestionFeature\Domain\Repository\OutboxItem;
-use App\IngestionFeature\Infrastructure\Messenger\OutboxMessagePublisher;
-use App\IngestionFeature\Infrastructure\Messenger\OutboxPayloadDecoder;
-use App\IngestionFeature\Infrastructure\Messenger\PublishOutcome;
+use App\IngestionFeature\Infrastructure\Messenger\Outbox\OutboxMessagePublisher;
+use App\IngestionFeature\Infrastructure\Messenger\Outbox\OutboxPayloadDecoder;
+use App\IngestionFeature\Infrastructure\Messenger\Outbox\PublishOutcome;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\AbstractLogger;
 use Psr\Log\LoggerInterface;
