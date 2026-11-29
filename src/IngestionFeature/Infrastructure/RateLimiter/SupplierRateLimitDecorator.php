@@ -6,6 +6,7 @@ namespace App\IngestionFeature\Infrastructure\RateLimiter;
 
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
+use Symfony\Component\RateLimiter\Exception\MaxWaitDurationExceededException;
 use Symfony\Component\RateLimiter\RateLimiterFactory;
 
 /**
@@ -16,12 +17,12 @@ use Symfony\Component\RateLimiter\RateLimiterFactory;
  *
  * The token is reserved BEFORE the inner source is touched, so the first page
  * is gated like every other and a throttled pull aborts before fetching
- * anything (S2: the whole XML dump). The reserve-before-advance protocol
- * inherently pays ONE trailing token per pull — the loop cannot know the last
- * page exists without advancing. That trailing token must not kill a
- * successful pull, so the long-wait rule is: abort only before the first page
- * was yielded; afterwards, stop the pull gracefully (partial progress is
- * resumable via the supplier cursors).
+ * anything (S2: the whole XML dump). reserve() is called with $maxTime:
+ * when the wait exceeds it, the limiter throws WITHOUT consuming the token.
+ * That is what keeps the protocol's inevitable trailing token (the loop can
+ * only discover the last page by advancing) harmless — the final iteration
+ * breaks without burning the next window's token, which would otherwise
+ * throttle the next run and halve the effective cadence.
  */
 final class SupplierRateLimitDecorator implements CatalogSourceInterface
 {
@@ -41,20 +42,20 @@ final class SupplierRateLimitDecorator implements CatalogSourceInterface
         $yielded = false;
 
         while (true) {
-            $rateLimit = $limiter->reserve(1);
-
-            if ($rateLimit->getWaitDuration() > self::MAX_WAIT_SECONDS) {
+            try {
+                $rateLimit = $limiter->reserve(1, self::MAX_WAIT_SECONDS);
+            } catch (MaxWaitDurationExceededException $e) {
                 if (!$yielded) {
                     throw new SupplierPullFailedException(
                         $this->supplierCode,
                         sprintf(
                             'catalog rate limit exhausted; retry in ~%d seconds',
-                            (int) $rateLimit->getWaitDuration(),
+                            (int) ($e->getRateLimit()->getRetryAfter()->getTimestamp() - time()),
                         ),
                     );
                 }
 
-                break; // trailing token after real work — finish, never abort
+                break; // trailing token — the limiter consumed nothing
             }
 
             $rateLimit->wait();

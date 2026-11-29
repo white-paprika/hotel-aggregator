@@ -87,6 +87,31 @@ final class SupplierRateLimitDecoratorTest extends TestCase
         self::assertSame(['page-1'], iterator_to_array($decorator->pull()));
     }
 
+    public function testTrailingTokenDoesNotConsumeTheNextWindow(): void
+    {
+        // one page, 60s cadence: the pull must consume exactly ONE token (the
+        // page's) — the trailing peek must break WITHOUT consuming, otherwise
+        // the wait after the pull would be ~120s instead of ~60s
+        $factory = $this->factory(interval: '60 seconds');
+
+        $decorator = new SupplierRateLimitDecorator(
+            $this->source(['page-1']),
+            $factory,
+            's2',
+        );
+
+        self::assertSame(['page-1'], iterator_to_array($decorator->pull()));
+
+        // measure the bucket state: reserve(1, generous max) returns the wait
+        // for the next token — ~60s if the pull consumed ONE token, ~120s if
+        // the trailing token was burned too (reserve(0) cannot measure an
+        // empty bucket: it reports 0 there)
+        $wait = $factory->create()->reserve(1, 1000)->getWaitDuration();
+
+        self::assertGreaterThanOrEqual(50.0, $wait);
+        self::assertLessThanOrEqual(61.0, $wait);
+    }
+
     /**
      * @param list<mixed> $pages
      */
