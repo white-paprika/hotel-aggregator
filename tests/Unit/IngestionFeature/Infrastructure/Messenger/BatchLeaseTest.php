@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Tests\Unit\IngestionFeature\Infrastructure\Messenger;
 
+use App\IngestionFeature\Domain\Repository\OutboxItem;
 use App\IngestionFeature\Infrastructure\Messenger\BatchLease;
 use PHPUnit\Framework\TestCase;
 
@@ -11,7 +12,7 @@ final class BatchLeaseTest extends TestCase
 {
     public function testRenewalFiresAtTheTimeThresholdAndResetsOnMarkRenewed(): void
     {
-        $lease = new BatchLease(['a', 'b', 'c'], renewIntervalSeconds: 0.1);
+        $lease = BatchLease::forItems([new OutboxItem('a', ''), new OutboxItem('b', ''), new OutboxItem('c', '')], 0.1);
 
         self::assertFalse($lease->isRenewalDue());
 
@@ -25,7 +26,7 @@ final class BatchLeaseTest extends TestCase
 
     public function testUntrackDropsExactlyTheGivenId(): void
     {
-        $lease = new BatchLease(['a', 'b', 'c'], 3600.0);
+        $lease = BatchLease::forItems([new OutboxItem('a', ''), new OutboxItem('b', ''), new OutboxItem('c', '')], 3600.0);
 
         $lease->untrack('b');
 

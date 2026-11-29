@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\IngestionFeature\Infrastructure\Messenger;
 
+use App\IngestionFeature\Domain\Repository\OutboxItem;
+
 /**
  * Lease cadence for one relay batch: tracks the ids not yet attempted and the
  * renewal clock, so the relay loop stays free of bookkeeping state. A renewal
@@ -23,12 +25,23 @@ final class BatchLease
     /**
      * @param list<string> $ids
      */
-    public function __construct(
+    private function __construct(
         array $ids,
         private readonly float $renewIntervalSeconds,
     ) {
         $this->pending = $ids;
         $this->renewAt = microtime(true) + $renewIntervalSeconds;
+    }
+
+    /**
+     * @param list<OutboxItem> $items
+     */
+    public static function forItems(array $items, float $renewIntervalSeconds): self
+    {
+        return new self(
+            array_map(static fn (OutboxItem $item): string => $item->id, $items),
+            $renewIntervalSeconds,
+        );
     }
 
     /**

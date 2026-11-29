@@ -8,6 +8,9 @@ use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
 use App\Shared\Domain\Port\CounterInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
+use App\IngestionFeature\Infrastructure\Messenger\DrainMetrics;
+use App\IngestionFeature\Infrastructure\Messenger\OutboxMessagePublisher;
+use App\IngestionFeature\Infrastructure\Messenger\OutboxPayloadDecoder;
 use App\IngestionFeature\Infrastructure\Messenger\OutboxRelay;
 use Psr\Log\NullLogger;
 use Symfony\Component\Messenger\Envelope;
@@ -217,9 +220,9 @@ final class OutboxRelayTest extends IngestionFunctionalTestCase
         return new OutboxRelay(
             static::getContainer()->get(UnitOfWorkInterface::class),
             $outbox,
-            $sender,
+            new OutboxMessagePublisher(new OutboxPayloadDecoder(), $sender, new NullLogger()),
+            new DrainMetrics($counter ?? $this->counter(), new NullLogger()),
             new NullLogger(),
-            $counter ?? $this->counter(),
             $expiry,
             10.0,
         );

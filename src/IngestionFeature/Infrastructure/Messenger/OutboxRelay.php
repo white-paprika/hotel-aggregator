@@ -4,17 +4,14 @@ declare(strict_types=1);
 
 namespace App\IngestionFeature\Infrastructure\Messenger;
 
-use App\CatalogFeature\API\Event\NormalizedHotelEvent;
-use App\IngestionFeature\Domain\Repository\OutboxItem;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
-use App\Shared\Domain\Port\CounterInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use Psr\Log\LoggerInterface;
-use Symfony\Component\Messenger\Envelope;
-use Symfony\Component\Messenger\Transport\Sender\SenderInterface;
 
 /**
- * Transport adapter: outbox rows → the broker. Three phases, no network call
+ * Transport adapter: outbox rows → the broker. The orchestrator only — claim,
+ * publish, mark phases; per-row handling lives in OutboxMessagePublisher, the
+ * lease in BatchLease, metrics in DrainMetrics. Three phases, no network call
  * inside a database transaction:
  *
  *   claim  (unclaimed or lease-expired rows + lease stamp, short transaction)
@@ -34,9 +31,9 @@ final class OutboxRelay
     public function __construct(
         private readonly UnitOfWorkInterface       $unitOfWork,
         private readonly OutboxRepositoryInterface $outboxRepository,
-        private readonly SenderInterface           $sender,
+        private readonly OutboxMessagePublisher    $publisher,
+        private readonly DrainMetrics              $metrics,
         private readonly LoggerInterface           $integrationLogger,
-        private readonly CounterInterface          $counter,
         private readonly int                       $claimExpirySeconds,
         private readonly float                     $renewalIntervalSeconds,
     ) {
@@ -74,10 +71,7 @@ final class OutboxRelay
             return DrainBatchResult::failure('claim: ' . $e->getMessage());
         }
 
-        $lease = new BatchLease(
-            array_map(static fn (OutboxItem $item): string => $item->id, $items),
-            $this->renewalIntervalSeconds,
-        );
+        $lease = BatchLease::forItems($items, $this->renewalIntervalSeconds);
 
         $publishedIds = [];
         $sent = 0;
@@ -92,7 +86,7 @@ final class OutboxRelay
             }
 
             $lease->untrack($item->id);
-            $outcome = $this->publishOne($item);
+            $outcome = $this->publisher->publish($item);
 
             // fail-fast: the row (and the rest) stay leased — the expiry
             // reclaim picks them up later
@@ -124,7 +118,7 @@ final class OutboxRelay
         }
 
         $batch = DrainBatchResult::success(count($items), $sent, $dropped, $failed);
-        $this->emitMetrics($batch);
+        $this->metrics->report($batch);
 
         return $batch;
     }
@@ -134,66 +128,6 @@ final class OutboxRelay
         return $this->unitOfWork->transactional(
             fn (): array => $this->outboxRepository->claimLocked($limit, $this->claimExpirySeconds),
         );
-    }
-
-    private function publishOne(OutboxItem $item): PublishOutcome
-    {
-        $decoded = $this->decodeMessage($item);
-
-        if ($decoded->isCorrupt()) {
-            // permanent drop: the decision and its signal live HERE, not in decode
-            $this->logDropped($item, $decoded);
-
-            return PublishOutcome::Dropped;
-        }
-
-        try {
-            $this->sender->send(new Envelope($decoded->message));
-        } catch (\Throwable $e) {
-            $this->integrationLogger->error('Relay publish failed; row stays claimed', [
-                'outbox_id' => $item->id,
-                'reason' => $e->getMessage(),
-            ]);
-
-            return PublishOutcome::Failed;
-        }
-
-        return PublishOutcome::Sent;
-    }
-
-    /**
-     * Pure classification: decodes the payload with a whitelist and validates
-     * it. Corrupt verdicts are returned, not acted upon — the caller decides
-     * (drop) and logs at the decision site.
-     */
-    private function decodeMessage(OutboxItem $item): DecodeResult
-    {
-        try {
-            // Only classes of the event's object graph may be instantiated (the
-            // event itself + its nested value objects, here DateTimeImmutable).
-            // A new object-typed field on the event must be added here.
-            $message = unserialize($item->payload, [
-                'allowed_classes' => [NormalizedHotelEvent::class, \DateTimeImmutable::class],
-            ]);
-        } catch (\Throwable $e) {
-            return DecodeResult::corrupt('cannot be decoded', $e->getMessage());
-        }
-
-        if (!$message instanceof NormalizedHotelEvent) {
-            return DecodeResult::corrupt('is not a NormalizedHotelEvent');
-        }
-
-        return DecodeResult::message($message);
-    }
-
-    private function logDropped(OutboxItem $item, DecodeResult $decoded): void
-    {
-        $this->integrationLogger->error('Outbox payload dropped', [
-            'outcome' => 'invalid_outbox_payload',
-            'outbox_id' => $item->id,
-            'problem' => $decoded->problem,
-            'reason' => $decoded->reason,
-        ]);
     }
 
     /**
@@ -222,26 +156,5 @@ final class OutboxRelay
     private function stopRequested(?\Closure $shouldStop): bool
     {
         return $shouldStop !== null && $shouldStop();
-    }
-
-    private function emitMetrics(DrainBatchResult $batch): void
-    {
-        try {
-            foreach ([
-                'published' => $batch->sent,
-                'dropped' => $batch->dropped,
-                'failed' => (int) $batch->failed,
-            ] as $name => $delta) {
-                if ($delta > 0) {
-                    $this->counter->increment('ingestion.relay.' . $name, $delta);
-                }
-            }
-        } catch (\Throwable $e) {
-            // observability must never masquerade as a drain failure: the
-            // batch already committed — log it as what it is
-            $this->integrationLogger->error('Relay metrics emission failed', [
-                'reason' => $e->getMessage(),
-            ]);
-        }
     }
 }
