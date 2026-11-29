@@ -16,6 +16,14 @@ namespace App\Shared\Infrastructure\Persistence\Doctrine;
  *
  * Usage: sprintf('INSERT INTO t (%s) VALUES %s', implode(', ', $builder->columns()), $values->sql),
  * then pass $values->params / $values->types to executeStatement().
+ *
+ * Full statement shape for columns ['id', 'name'] and two rows:
+ *
+ *   INSERT INTO t (id, name) VALUES (:id_0, :name_0), (:id_1, :name_1)
+ *
+ * where each placeholder is bound from params by the same `column_N` key — the
+ * VALUES clause carries ONLY placeholders; the values travel separately.
+ */
  */
 final class BatchInsertValues
 {
