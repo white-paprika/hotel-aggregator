@@ -78,21 +78,26 @@ final class DoctrineSupplierHotelLinkRepository implements SupplierHotelLinkRepo
             return;
         }
 
-        $values = [];
+        $tuples = [];
         $params = [];
         $types = [];
 
         foreach (array_values($rows) as $i => $row) {
-            $values[] = sprintf(
-                '(:code_%d, :hotel_%d, NULL, \'auto\', \'1.00\', false, :raw_%d, :linked_%d)',
-                $i, $i, $i, $i,
+            $tuples[] = sprintf(
+                '(:code_%1$d, :hotel_%1$d, NULL, \'auto\', \'1.00\', false, :raw_%1$d, :linked_%1$d)',
+                $i,
             );
-            $params['code_' . $i] = $row->supplierCode;
-            $params['hotel_' . $i] = $row->supplierHotelId;
-            $params['raw_' . $i] = $row->rawPayload;
-            $params['linked_' . $i] = $this->clock->now();
-            $types['raw_' . $i] = 'jsonb';
-            $types['linked_' . $i] = Types::DATETIMETZ_IMMUTABLE;
+
+            $params += [
+                'code_' . $i => $row->supplierCode,
+                'hotel_' . $i => $row->supplierHotelId,
+                'raw_' . $i => $row->rawPayload,
+                'linked_' . $i => $this->clock->now(),
+            ];
+            $types += [
+                'raw_' . $i => 'jsonb',
+                'linked_' . $i => Types::DATETIMETZ_IMMUTABLE,
+            ];
         }
 
         $this->entityManager->getConnection()->executeStatement(
@@ -106,7 +111,7 @@ ON CONFLICT (supplier_code, supplier_hotel_id) DO UPDATE SET
     raw_payload = excluded.raw_payload,
     linked_at = excluded.linked_at
 SQL,
-                implode(', ', $values),
+                implode(', ', $tuples),
             ),
             $params,
             $types,

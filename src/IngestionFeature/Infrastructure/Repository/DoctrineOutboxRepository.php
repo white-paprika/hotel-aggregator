@@ -51,24 +51,29 @@ final class DoctrineOutboxRepository implements OutboxRepositoryInterface
             return;
         }
 
-        $values = [];
+        $tuples = [];
         $params = [];
         $types = [];
 
         foreach (array_values($payloads) as $i => $payload) {
-            $values[] = sprintf('(:id_%d, :type_%d, :payload_%d, :created_%d)', $i, $i, $i, $i);
-            $params['id_' . $i] = (string) Uuid::v7();
-            $params['type_' . $i] = $messageType;
-            $params['payload_' . $i] = $payload;
-            $params['created_' . $i] = $this->clock->now();
-            $types['id_' . $i] = Types::GUID;
-            $types['created_' . $i] = Types::DATETIMETZ_IMMUTABLE;
+            $tuples[] = sprintf('(:id_%1$d, :type_%1$d, :payload_%1$d, :created_%1$d)', $i);
+
+            $params += [
+                'id_' . $i => (string) Uuid::v7(),
+                'type_' . $i => $messageType,
+                'payload_' . $i => $payload,
+                'created_' . $i => $this->clock->now(),
+            ];
+            $types += [
+                'id_' . $i => Types::GUID,
+                'created_' . $i => Types::DATETIMETZ_IMMUTABLE,
+            ];
         }
 
         $this->entityManager->getConnection()->executeStatement(
             sprintf(
                 'INSERT INTO outbox_messages (id, message_type, payload, created_at) VALUES %s',
-                implode(', ', $values),
+                implode(', ', $tuples),
             ),
             $params,
             $types,
