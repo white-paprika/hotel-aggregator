@@ -29,7 +29,7 @@ final class SupplierRateLimitDecoratorTest extends TestCase
         $source = new class implements CatalogSourceInterface {
             public bool $started = false;
 
-            public function pull(): iterable
+            public function pull(): \Generator
             {
                 $this->started = true;
 
@@ -38,14 +38,16 @@ final class SupplierRateLimitDecoratorTest extends TestCase
         };
 
         $factory = $this->factory(interval: '60 seconds');
-        $factory->create('s1')->consume(1); // drain the bucket: next token in ~60s
+        $factory->create()->consume(1); // drain the DECORATOR's bucket: next token in ~60s
 
         $decorator = new SupplierRateLimitDecorator($source, $factory, 's1');
 
-        $this->expectException(SupplierPullFailedException::class);
-        $this->expectExceptionMessage('Pull from s1 failed');
-
-        iterator_to_array($decorator->pull());
+        try {
+            iterator_to_array($decorator->pull());
+            self::fail('expected SupplierPullFailedException');
+        } catch (SupplierPullFailedException $e) {
+            self::assertStringContainsString('Pull from s1 failed', $e->getMessage());
+        }
 
         self::assertFalse($source->started, 'the adapter fetch must not begin when the wait is too long');
     }
@@ -53,7 +55,7 @@ final class SupplierRateLimitDecoratorTest extends TestCase
     public function testFirstPageIsThrottledNotBypassed(): void
     {
         $factory = $this->factory(interval: '1 second');
-        $factory->create('s1')->consume(1); // next token in ~1s — the first page must wait for it
+        $factory->create()->consume(1); // next token in ~1s — the first page must wait for it
 
         $decorator = new SupplierRateLimitDecorator(
             $this->source(['page-1']),
@@ -69,31 +71,20 @@ final class SupplierRateLimitDecoratorTest extends TestCase
         self::assertGreaterThanOrEqual(0.8, $elapsed, 'the first page must have waited for the token');
     }
 
-    public function testEagerSourceIsNotCalledWhenTheWaitIsTooLong(): void
+    public function testTrailingTokenNeverAbortsASuccessfulPull(): void
     {
-        // an eager (non-generator) source fetches inside pull() itself — the
-        // decorator must not even CALL it when the token is too far away
-        $source = new class implements CatalogSourceInterface {
-            public bool $fetched = false;
-
-            public function pull(): iterable
-            {
-                $this->fetched = true;
-
-                return ['page-1'];
-            }
-        };
-
+        // S2's shape: one page per pull, 600s cadence. The reserve-before-advance
+        // protocol pays one trailing token after the last page — it must NOT
+        // turn a successful fetch into a failure.
         $factory = $this->factory(interval: '60 seconds');
-        $factory->create('s1')->consume(1);
 
-        $decorator = new SupplierRateLimitDecorator($source, $factory, 's1');
+        $decorator = new SupplierRateLimitDecorator(
+            $this->source(['page-1']),
+            $factory,
+            's2',
+        );
 
-        $this->expectException(SupplierPullFailedException::class);
-
-        iterator_to_array($decorator->pull());
-
-        self::assertFalse($source->fetched, 'an eager source must not fetch before the token is granted');
+        self::assertSame(['page-1'], iterator_to_array($decorator->pull()));
     }
 
     /**
@@ -106,7 +97,7 @@ final class SupplierRateLimitDecoratorTest extends TestCase
             {
             }
 
-            public function pull(): iterable
+            public function pull(): \Generator
             {
                 yield from $this->pages;
             }

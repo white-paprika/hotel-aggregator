@@ -20,7 +20,7 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
     public function testPullWritesLinkAndOutboxAtomicallyThenHandlerWritesCanonical(): void
     {
         $source = new class implements CatalogSourceInterface {
-            public function pull(): iterable
+            public function pull(): \Generator
             {
                 yield [
                     new NormalizedHotel(

@@ -25,7 +25,7 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements \App\In
     ) {
     }
 
-    public function pull(): iterable
+    public function pull(): \Generator
     {
         $since = null;
 

@@ -15,7 +15,12 @@ interface CatalogSourceInterface
     /**
      * Streams the catalog page by page. One yield = one fetched supplier page.
      *
-     * @return iterable<list<NormalizedHotel>>
+     * MUST be a lazy Generator: decorators gate each fetch with
+     * rewind()/next(), which only works when the function body (the HTTP
+     * calls) executes on advance — an eagerly-built iterable would fetch
+     * before any token is granted.
+     *
+     * @return \Generator<list<NormalizedHotel>>
      */
-    public function pull(): iterable;
+    public function pull(): \Generator;
 }

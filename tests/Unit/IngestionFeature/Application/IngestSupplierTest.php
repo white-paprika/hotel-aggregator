@@ -29,7 +29,7 @@ final class IngestSupplierTest extends TestCase
         $unitOfWork = $this->unitOfWork();
         $links = $this->links();
         $source = new class implements CatalogSourceInterface {
-            public function pull(): iterable
+            public function pull(): \Generator
             {
                 yield [
                     new NormalizedHotel(
@@ -102,7 +102,7 @@ final class IngestSupplierTest extends TestCase
         };
 
         $source = new class implements CatalogSourceInterface {
-            public function pull(): iterable
+            public function pull(): \Generator
             {
                 yield $this->hotels('a', 'b');     // page 1
                 yield $this->hotels('c');          // page 2

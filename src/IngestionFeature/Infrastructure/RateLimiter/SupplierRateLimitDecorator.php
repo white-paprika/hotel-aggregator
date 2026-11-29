@@ -11,14 +11,17 @@ use Symfony\Component\RateLimiter\RateLimiterFactory;
 /**
  * Port decorator: one token per fetched page, state shared in Redis
  * (symfony/rate-limiter + RedisStore). The pull is the one place allowed to
- * wait — a short wait is fine, a very long one (S2's 10-minute window) aborts
- * with a clear "re-run later" instead of blocking the batch.
+ * wait — a short wait is fine, a very long one aborts instead of blocking the
+ * batch.
  *
- * The token is reserved BEFORE the inner source is touched at all: the inner
- * generator is created after the first token (so even an eagerly-fetching
- * source is gated), and the adapter's HTTP fetch happens on rewind()/next() —
- * never before the token was granted. Manual generator plumbing instead of
- * foreach on purpose.
+ * The token is reserved BEFORE the inner source is touched, so the first page
+ * is gated like every other and a throttled pull aborts before fetching
+ * anything (S2: the whole XML dump). The reserve-before-advance protocol
+ * inherently pays ONE trailing token per pull — the loop cannot know the last
+ * page exists without advancing. That trailing token must not kill a
+ * successful pull, so the long-wait rule is: abort only before the first page
+ * was yielded; afterwards, stop the pull gracefully (partial progress is
+ * resumable via the supplier cursors).
  */
 final class SupplierRateLimitDecorator implements CatalogSourceInterface
 {
@@ -31,28 +34,34 @@ final class SupplierRateLimitDecorator implements CatalogSourceInterface
     ) {
     }
 
-    public function pull(): iterable
+    public function pull(): \Generator
     {
         $limiter = $this->limiterFactory->create();
         $inner = null;
+        $yielded = false;
 
         while (true) {
             $rateLimit = $limiter->reserve(1);
 
             if ($rateLimit->getWaitDuration() > self::MAX_WAIT_SECONDS) {
-                throw new SupplierPullFailedException(
-                    $this->supplierCode,
-                    sprintf(
-                        'catalog rate limit exhausted; retry in ~%d seconds',
-                        (int) $rateLimit->getWaitDuration(),
-                    ),
-                );
+                if (!$yielded) {
+                    throw new SupplierPullFailedException(
+                        $this->supplierCode,
+                        sprintf(
+                            'catalog rate limit exhausted; retry in ~%d seconds',
+                            (int) $rateLimit->getWaitDuration(),
+                        ),
+                    );
+                }
+
+                break; // trailing token after real work — finish, never abort
             }
 
             $rateLimit->wait();
 
             // the inner source is created only AFTER the token was granted;
-            // for a generator, the actual fetch happens on rewind()/next()
+            // a Generator is lazy — the actual fetch happens on rewind()/next()
+            // (the port return type : \Generator guarantees the laziness)
             if ($inner === null) {
                 $inner = $this->inner->pull();
                 $inner->rewind();
@@ -64,6 +73,7 @@ final class SupplierRateLimitDecorator implements CatalogSourceInterface
                 break;
             }
 
+            $yielded = true;
             yield $inner->current();
         }
     }

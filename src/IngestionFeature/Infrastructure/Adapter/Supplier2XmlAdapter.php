@@ -24,7 +24,7 @@ final class Supplier2XmlAdapter extends AbstractPullAdapter implements \App\Inge
     ) {
     }
 
-    public function pull(): iterable
+    public function pull(): \Generator
     {
         $response = $this->client->request('GET', '/dump/hotels.xml');
         $this->guardResponse($response, self::SUPPLIER, '/dump/hotels.xml');

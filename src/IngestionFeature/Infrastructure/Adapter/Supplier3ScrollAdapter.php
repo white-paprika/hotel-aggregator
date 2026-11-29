@@ -23,7 +23,7 @@ final class Supplier3ScrollAdapter extends AbstractPullAdapter implements \App\I
     ) {
     }
 
-    public function pull(): iterable
+    public function pull(): \Generator
     {
         $cursor = null;
 
