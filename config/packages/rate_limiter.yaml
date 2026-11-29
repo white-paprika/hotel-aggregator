@@ -15,7 +15,7 @@ framework:
                 amount: 1
         s3_catalog:
             policy: token_bucket
-            limit: 5
+            limit: 1
             rate:
-                interval: '1 second'
-                amount: 5
+                interval: '60 seconds'
+                amount: 1

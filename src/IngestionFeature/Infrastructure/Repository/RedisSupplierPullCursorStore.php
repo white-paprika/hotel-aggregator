@@ -8,12 +8,13 @@ use App\IngestionFeature\Domain\Repository\SupplierPullCursorStoreInterface;
 use Symfony\Component\Cache\Adapter\RedisAdapter;
 
 /**
- * Redis-backed pull frontier: keys `pull_cursor:<supplier>` (small strings,
- * no TTL — the frontier must survive between scheduled runs).
+ * Redis-backed pull frontier: keys `pull_cursor_<supplier>` (small strings,
+ * no TTL — the frontier must survive between scheduled runs). Underscore, not
+ * colon: Symfony's cache layer rejects the reserved key characters `{}()/\@:`.
  */
 final class RedisSupplierPullCursorStore implements SupplierPullCursorStoreInterface
 {
-    private const KEY_PREFIX = 'pull_cursor:';
+    private const KEY_PREFIX = 'pull_cursor_';
 
     public function __construct(private readonly RedisAdapter $cache)
     {
