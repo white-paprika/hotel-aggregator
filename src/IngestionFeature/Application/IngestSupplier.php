@@ -8,6 +8,7 @@ use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkSnapshot;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
+use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
@@ -41,52 +42,60 @@ final class IngestSupplier
 
     public function ingest(string $supplierCode, CatalogSourceInterface $source): int
     {
-        $enqueued = 0;
+        $ingested = 0;
 
         foreach ($source->pull() as $page) {
-            $events = array_map(
-                fn (NormalizedHotel $hotel): NormalizedHotelEvent => $this->toEvent($hotel),
-                $page,
-            );
+            $events = array_map(function (NormalizedHotel $hotel) use ($supplierCode): NormalizedHotelEvent {
+                $this->assertSameSupplier($hotel, $supplierCode);
 
-            $this->unitOfWork->transactional(function () use ($page, $events): void {
-                $this->supplierHotelLinkRepository->upsertRawMany(array_map(
-                    static fn (NormalizedHotel $hotel): SupplierHotelLinkSnapshot => new SupplierHotelLinkSnapshot(
-                        $hotel->supplierCode,
-                        $hotel->supplierHotelId,
-                        $hotel->rawPayload,
-                    ),
-                    $page,
-                ));
+                return $this->toEvent($hotel);
+            }, $page);
 
+            $snapshots = array_map($this->toSnapshot(...), $page);
+
+            $this->unitOfWork->transactional(function () use ($snapshots, $events): void {
+                $this->supplierHotelLinkRepository->upsertRawMany($snapshots);
                 $this->outbox->appendMany(NormalizedHotelEvent::class, array_map(
                     static fn (NormalizedHotelEvent $event): string => serialize($event),
                     $events,
                 ));
             });
 
-            $enqueued += count($page);
+            $ingested += count($page);
         }
 
-        return $enqueued;
+        return $ingested;
     }
 
+    /**
+     * A source miswired for the requested supplier would silently write
+     * mislabeled data — make it a loud pull failure instead.
+     */
+    private function assertSameSupplier(NormalizedHotel $hotel, string $supplierCode): void
+    {
+        if ($hotel->supplierCode !== $supplierCode) {
+            throw new SupplierPullFailedException($supplierCode, sprintf(
+                'source returned a hotel of supplier "%s"',
+                $hotel->supplierCode,
+            ));
+        }
+    }
+
+    private function toSnapshot(NormalizedHotel $hotel): SupplierHotelLinkSnapshot
+    {
+        return new SupplierHotelLinkSnapshot(
+            $hotel->supplierCode,
+            $hotel->supplierHotelId,
+            $hotel->rawPayload,
+        );
+    }
+
+    /**
+     * The C4 normalization point: caps supplier fields and assembles the
+     * small event that goes to the outbox.
+     */
     private function toEvent(NormalizedHotel $hotel): NormalizedHotelEvent
     {
-        $description = $hotel->description;
-        if ($description !== null && mb_strlen($description) > self::MAX_DESCRIPTION_LENGTH) {
-            $description = mb_substr($description, 0, self::MAX_DESCRIPTION_LENGTH);
-            $this->logCapped($hotel, 'description', self::MAX_DESCRIPTION_LENGTH);
-        }
-
-        $photos = array_values(array_filter(
-            array_slice($hotel->photos, 0, self::MAX_PHOTOS),
-            static fn (string $url): bool => mb_strlen($url) <= self::MAX_PHOTO_URL_LENGTH,
-        ));
-        if (count($hotel->photos) > count($photos)) {
-            $this->logCapped($hotel, 'photos', self::MAX_PHOTOS);
-        }
-
         return new NormalizedHotelEvent(
             messageId: (string) Uuid::v7(),
             schemaVersion: NormalizedHotelEvent::SCHEMA_VERSION,
@@ -99,11 +108,43 @@ final class IngestSupplier
             latitude: $hotel->latitude,
             longitude: $hotel->longitude,
             starRating: $hotel->starRating,
-            description: $description,
+            description: $this->capDescription($hotel),
             checkInTime: $hotel->checkInTime,
             checkOutTime: $hotel->checkOutTime,
-            photos: $photos,
+            photos: $this->capPhotos($hotel),
         );
+    }
+
+    private function capDescription(NormalizedHotel $hotel): ?string
+    {
+        $description = $hotel->description;
+
+        if ($description !== null && mb_strlen($description) > self::MAX_DESCRIPTION_LENGTH) {
+            $this->logCapped($hotel, 'description', self::MAX_DESCRIPTION_LENGTH);
+
+            return mb_substr($description, 0, self::MAX_DESCRIPTION_LENGTH);
+        }
+
+        return $description;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function capPhotos(NormalizedHotel $hotel): array
+    {
+        $photos = array_values(array_filter(
+            array_slice($hotel->photos, 0, self::MAX_PHOTOS),
+            static fn (string $url): bool => mb_strlen($url) <= self::MAX_PHOTO_URL_LENGTH,
+        ));
+
+        if (count($hotel->photos) > self::MAX_PHOTOS) {
+            $this->logCapped($hotel, 'photos', self::MAX_PHOTOS);
+        } elseif (count($hotel->photos) > count($photos)) {
+            $this->logCapped($hotel, 'photo_url_length', self::MAX_PHOTO_URL_LENGTH);
+        }
+
+        return $photos;
     }
 
     private function logCapped(NormalizedHotel $hotel, string $field, int $limit): void
