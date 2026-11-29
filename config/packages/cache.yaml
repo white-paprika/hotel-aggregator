@@ -20,3 +20,9 @@ framework:
             cache.rate_limiter:
                 adapter: cache.adapter.redis
                 provider: '%env(REDIS_URL)%'
+
+            # The per-supplier pull frontier (resume cursors) — must survive
+            # between scheduled pull runs.
+            cache.pull_cursors:
+                adapter: cache.adapter.redis
+                provider: '%env(REDIS_URL)%'

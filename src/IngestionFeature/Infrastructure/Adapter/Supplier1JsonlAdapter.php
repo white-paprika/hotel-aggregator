@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\IngestionFeature\Infrastructure\Adapter;
 
+use App\IngestionFeature\API\Service\PullPage;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
@@ -25,9 +26,9 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements \App\In
     ) {
     }
 
-    public function pull(): \Generator
+    public function pull(?string $cursor = null): \Generator
     {
-        $since = null;
+        $since = $cursor;
 
         while (true) {
             $query = ['limit' => self::PAGE_LIMIT];
@@ -65,7 +66,7 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements \App\In
             }
 
             if ($page !== []) {
-                yield $page;
+                yield new PullPage($page, $nextSince);
             }
 
             if ($nextSince === null) {

@@ -114,6 +114,13 @@ services:
         arguments:
             $integrationLogger: '@monolog.logger.integration'
 
+    App\IngestionFeature\Infrastructure\Repository\RedisSupplierPullCursorStore:
+        arguments:
+            $cache: '@cache.pull_cursors'
+
+    App\IngestionFeature\Domain\Repository\SupplierPullCursorStoreInterface:
+        alias: App\IngestionFeature\Infrastructure\Repository\RedisSupplierPullCursorStore
+
     # ---- Ingestion: raw adapter + rate-limit decorator per supplier ----------
     ingestion.source.s1:
         class: App\IngestionFeature\Infrastructure\Adapter\Supplier1JsonlAdapter
@@ -139,6 +146,7 @@ services:
             $inner: '@ingestion.source.s1'
             $limiterFactory: '@limiter.s1_catalog'
             $supplierCode: 's1'
+            $integrationLogger: '@monolog.logger.integration'
         tags:
             - { name: 'ingestion.catalog_source', key: 's1' }
 
@@ -148,6 +156,7 @@ services:
             $inner: '@ingestion.source.s2'
             $limiterFactory: '@limiter.s2_catalog'
             $supplierCode: 's2'
+            $integrationLogger: '@monolog.logger.integration'
         tags:
             - { name: 'ingestion.catalog_source', key: 's2' }
 
@@ -157,5 +166,6 @@ services:
             $inner: '@ingestion.source.s3'
             $limiterFactory: '@limiter.s3_catalog'
             $supplierCode: 's3'
+            $integrationLogger: '@monolog.logger.integration'
         tags:
             - { name: 'ingestion.catalog_source', key: 's3' }

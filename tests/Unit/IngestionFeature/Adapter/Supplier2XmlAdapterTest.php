@@ -29,7 +29,7 @@ final class Supplier2XmlAdapterTest extends TestCase
         self::assertCount(1, $pages);
 
         /** @var NormalizedHotel $hotel */
-        $hotel = $pages[0][0];
+        $hotel = $pages[0]->hotels[0];
         self::assertSame('s2', $hotel->supplierCode);
         self::assertSame('S2-H-00001', $hotel->supplierHotelId);
         self::assertSame('Ibis Moscow', $hotel->name);

@@ -6,6 +6,7 @@ namespace App\IngestionFeature\Application\Command;
 
 use App\IngestionFeature\Application\IngestSupplier;
 use App\IngestionFeature\Application\SupplierCatalogSources;
+use App\IngestionFeature\Domain\Repository\SupplierPullCursorStoreInterface;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputArgument;
@@ -29,6 +30,7 @@ final class IngestionPullCommand extends Command
         private readonly SupplierCatalogSources $sources,
         private readonly IngestSupplier $ingestSupplier,
         private readonly LockFactory $lockFactory,
+        private readonly SupplierPullCursorStoreInterface $cursorStore,
     ) {
         parent::__construct();
     }
@@ -51,7 +53,8 @@ final class IngestionPullCommand extends Command
 
         try {
             $source = $this->sources->get($supplierCode);
-            $ingested = $this->ingestSupplier->ingest($source);
+            $cursor = $this->cursorStore->get($supplierCode);
+            $ingested = $this->ingestSupplier->ingest($supplierCode, $source, $cursor);
 
             $output->writeln(sprintf(
                 '<info>Ingested %d hotels from %s.</info>',

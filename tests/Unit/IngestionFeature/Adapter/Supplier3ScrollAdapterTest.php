@@ -28,8 +28,7 @@ final class Supplier3ScrollAdapterTest extends TestCase
 
         self::assertCount(1, $pages);
 
-        /** @var NormalizedHotel $hotel */
-        $hotel = $pages[0][0];
+        $hotel = $pages[0]->hotels[0];
         self::assertSame('s3', $hotel->supplierCode);
         self::assertSame('S3-H-00001', $hotel->supplierHotelId);
         self::assertSame('Grand Moscow', $hotel->name);

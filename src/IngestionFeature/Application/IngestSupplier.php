@@ -10,6 +10,7 @@ use App\CatalogFeature\Domain\Repository\SupplierHotelLinkSnapshot;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
+use App\IngestionFeature\Domain\Repository\SupplierPullCursorStoreInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Uid\Uuid;
@@ -35,17 +36,18 @@ final class IngestSupplier
         private readonly UnitOfWorkInterface $unitOfWork,
         private readonly SupplierHotelLinkRepositoryInterface $supplierHotelLinkRepository,
         private readonly OutboxRepositoryInterface $outbox,
+        private readonly SupplierPullCursorStoreInterface $cursorStore,
         private readonly LoggerInterface $integrationLogger,
     ) {
     }
 
-    public function ingest(CatalogSourceInterface $source): int
+    public function ingest(string $supplierCode, CatalogSourceInterface $source, ?string $cursor = null): int
     {
         $ingested = 0;
 
-        foreach ($source->pull() as $page) {
-            $events = array_map($this->toEvent(...), $page);
-            $snapshots = array_map($this->toSnapshot(...), $page);
+        foreach ($source->pull($cursor) as $page) {
+            $events = array_map($this->toEvent(...), $page->hotels);
+            $snapshots = array_map($this->toSnapshot(...), $page->hotels);
 
             $this->unitOfWork->transactional(function () use ($snapshots, $events): void {
                 $this->supplierHotelLinkRepository->upsertRawMany($snapshots);
@@ -55,10 +57,36 @@ final class IngestSupplier
                 ));
             });
 
-            $ingested += count($page);
+            $this->persistCursor($supplierCode, $page->nextCursor);
+
+            $ingested += count($page->hotels);
         }
 
         return $ingested;
+    }
+
+    /**
+     * The frontier advances only AFTER the page is durably written — a crash
+     * or a Redis failure keeps the old cursor and the next run re-fetches the
+     * page (idempotent). A null nextCursor (final page / S2) is never
+     * persisted: the stored cursor stays at the last real frontier, so the
+     * next run fetches rows updated after it.
+     */
+    private function persistCursor(string $supplierCode, ?string $nextCursor): void
+    {
+        if ($nextCursor === null) {
+            return;
+        }
+
+        try {
+            $this->cursorStore->set($supplierCode, $nextCursor);
+        } catch (\Throwable $e) {
+            $this->integrationLogger->warning('Pull cursor could not be persisted; next run re-fetches the page', [
+                'supplier_id' => $supplierCode,
+                'outcome' => 'cursor_not_persisted',
+                'reason' => $e->getMessage(),
+            ]);
+        }
     }
 
     private function toSnapshot(NormalizedHotel $hotel): SupplierHotelLinkSnapshot

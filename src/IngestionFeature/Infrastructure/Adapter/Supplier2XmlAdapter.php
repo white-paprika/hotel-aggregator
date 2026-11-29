@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\IngestionFeature\Infrastructure\Adapter;
 
 use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
+use App\IngestionFeature\API\Service\PullPage;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
@@ -24,7 +25,7 @@ final class Supplier2XmlAdapter extends AbstractPullAdapter implements \App\Inge
     ) {
     }
 
-    public function pull(): \Generator
+    public function pull(?string $cursor = null): \Generator
     {
         $response = $this->client->request('GET', '/dump/hotels.xml');
         $this->guardResponse($response, self::SUPPLIER, '/dump/hotels.xml');
@@ -47,7 +48,7 @@ final class Supplier2XmlAdapter extends AbstractPullAdapter implements \App\Inge
         }
 
         if ($page !== []) {
-            yield $page;
+            yield new PullPage($page, null);
         }
     }
 

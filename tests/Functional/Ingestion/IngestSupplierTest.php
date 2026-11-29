@@ -7,6 +7,7 @@ namespace App\Tests\Functional\Ingestion;
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Application\MessageHandler\NormalizedHotelEventHandler;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
+use App\IngestionFeature\API\Service\PullPage;
 use App\IngestionFeature\Application\IngestSupplier;
 use App\IngestionFeature\Domain\NormalizedHotel;
 
@@ -20,9 +21,9 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
     public function testPullWritesLinkAndOutboxAtomicallyThenHandlerWritesCanonical(): void
     {
         $source = new class implements CatalogSourceInterface {
-            public function pull(): \Generator
+            public function pull(?string $cursor = null): \Generator
             {
-                yield [
+                yield new PullPage([
                     new NormalizedHotel(
                         supplierCode: 's1',
                         supplierHotelId: 'S1-H-000007',
@@ -41,7 +42,7 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
                         updatedAt: new \DateTimeImmutable('2026-01-01T00:10:07Z'),
                         rawPayload: ['supplier_hotel_id' => 'S1-H-000007', 'name' => 'Hotel Seven'],
                     ),
-                ];
+                ], null);
             }
         };
 
@@ -49,7 +50,7 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
         $ingest = static::getContainer()->get(IngestSupplier::class);
 
         // Stage A
-        self::assertSame(1, $ingest->ingest($source));
+        self::assertSame(1, $ingest->ingest('s1', $source));
 
         // Link snapshot + outbox row committed atomically by the pull.
         self::assertSame(1, $this->countRows('supplier_hotel_links'));

@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace App\Tests\Unit\IngestionFeature\Infrastructure\RateLimiter;
 
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
+use App\IngestionFeature\API\Service\PullPage;
 use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
 use App\IngestionFeature\Infrastructure\RateLimiter\SupplierRateLimitDecorator;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\NullLogger;
 use Symfony\Component\RateLimiter\RateLimiterFactory;
 use Symfony\Component\RateLimiter\Storage\InMemoryStorage;
 
@@ -16,12 +18,36 @@ final class SupplierRateLimitDecoratorTest extends TestCase
     public function testYieldsPagesWhenTheBucketHasTokens(): void
     {
         $decorator = new SupplierRateLimitDecorator(
-            $this->source(['page-1', 'page-2']),
+            $this->source([new PullPage(['page-1'], 'c1'), new PullPage(['page-2'], null)]),
             $this->factory(interval: '1 second'),
             's1',
+            new NullLogger(),
         );
 
-        self::assertSame(['page-1', 'page-2'], iterator_to_array($decorator->pull()));
+        self::assertSame(['page-1', 'page-2'], array_map(
+            static fn (PullPage $page): mixed => $page->hotels[0],
+            iterator_to_array($decorator->pull()),
+        ));
+    }
+
+    public function testForwardsTheResumeCursorToTheInnerSource(): void
+    {
+        $source = new class implements CatalogSourceInterface {
+            public ?string $receivedCursor = null;
+
+            public function pull(?string $cursor = null): \Generator
+            {
+                $this->receivedCursor = $cursor;
+
+                yield new PullPage([], null);
+            }
+        };
+
+        $decorator = new SupplierRateLimitDecorator($source, $this->factory('1 second'), 's1', new NullLogger());
+
+        iterator_to_array($decorator->pull('resume-here'));
+
+        self::assertSame('resume-here', $source->receivedCursor);
     }
 
     public function testAbortsBeforeFetchingWhenTheWaitIsTooLong(): void
@@ -29,18 +55,18 @@ final class SupplierRateLimitDecoratorTest extends TestCase
         $source = new class implements CatalogSourceInterface {
             public bool $started = false;
 
-            public function pull(): \Generator
+            public function pull(?string $cursor = null): \Generator
             {
                 $this->started = true;
 
-                yield 'page-1';
+                yield new PullPage(['page-1'], null);
             }
         };
 
         $factory = $this->factory(interval: '60 seconds');
         $factory->create()->consume(1); // drain the DECORATOR's bucket: next token in ~60s
 
-        $decorator = new SupplierRateLimitDecorator($source, $factory, 's1');
+        $decorator = new SupplierRateLimitDecorator($source, $factory, 's1', new NullLogger());
 
         try {
             iterator_to_array($decorator->pull());
@@ -58,16 +84,17 @@ final class SupplierRateLimitDecoratorTest extends TestCase
         $factory->create()->consume(1); // next token in ~1s — the first page must wait for it
 
         $decorator = new SupplierRateLimitDecorator(
-            $this->source(['page-1']),
+            $this->source([new PullPage(['page-1'], null)]),
             $factory,
             's1',
+            new NullLogger(),
         );
 
         $startedAt = microtime(true);
         $pages = iterator_to_array($decorator->pull());
         $elapsed = microtime(true) - $startedAt;
 
-        self::assertSame(['page-1'], $pages);
+        self::assertCount(1, $pages);
         self::assertGreaterThanOrEqual(0.8, $elapsed, 'the first page must have waited for the token');
     }
 
@@ -79,28 +106,30 @@ final class SupplierRateLimitDecoratorTest extends TestCase
         $factory = $this->factory(interval: '60 seconds');
 
         $decorator = new SupplierRateLimitDecorator(
-            $this->source(['page-1']),
+            $this->source([new PullPage(['page-1'], null)]),
             $factory,
             's2',
+            new NullLogger(),
         );
 
-        self::assertSame(['page-1'], iterator_to_array($decorator->pull()));
+        self::assertCount(1, iterator_to_array($decorator->pull()));
     }
 
     public function testTrailingTokenDoesNotConsumeTheNextWindow(): void
     {
         // one page, 60s cadence: the pull must consume exactly ONE token (the
-        // page's) — the trailing peek must break WITHOUT consuming, otherwise
-        // the wait after the pull would be ~120s instead of ~60s
+        // page's) — the trailing maxTime throw must break WITHOUT consuming,
+        // otherwise the wait after the pull would be ~120s instead of ~60s
         $factory = $this->factory(interval: '60 seconds');
 
         $decorator = new SupplierRateLimitDecorator(
-            $this->source(['page-1']),
+            $this->source([new PullPage(['page-1'], null)]),
             $factory,
             's2',
+            new NullLogger(),
         );
 
-        self::assertSame(['page-1'], iterator_to_array($decorator->pull()));
+        self::assertCount(1, iterator_to_array($decorator->pull()));
 
         // measure the bucket state: reserve(1, generous max) returns the wait
         // for the next token — ~60s if the pull consumed ONE token, ~120s if
@@ -113,7 +142,7 @@ final class SupplierRateLimitDecoratorTest extends TestCase
     }
 
     /**
-     * @param list<mixed> $pages
+     * @param list<PullPage> $pages
      */
     private function source(array $pages): CatalogSourceInterface
     {
@@ -122,7 +151,7 @@ final class SupplierRateLimitDecoratorTest extends TestCase
             {
             }
 
-            public function pull(): \Generator
+            public function pull(?string $cursor = null): \Generator
             {
                 yield from $this->pages;
             }

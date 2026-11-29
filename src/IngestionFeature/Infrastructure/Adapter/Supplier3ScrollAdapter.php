@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\IngestionFeature\Infrastructure\Adapter;
 
 use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
+use App\IngestionFeature\API\Service\PullPage;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
@@ -23,9 +24,8 @@ final class Supplier3ScrollAdapter extends AbstractPullAdapter implements \App\I
     ) {
     }
 
-    public function pull(): \Generator
+    public function pull(?string $cursor = null): \Generator
     {
-        $cursor = null;
 
         while (true) {
             $query = ['limit' => self::PAGE_LIMIT];
@@ -62,11 +62,12 @@ final class Supplier3ScrollAdapter extends AbstractPullAdapter implements \App\I
                 }
             }
 
+            $next = $body['next_cursor'] ?? null;
+
             if ($page !== []) {
-                yield $page;
+                yield new PullPage($page, ($next === '' ? null : $next));
             }
 
-            $next = $body['next_cursor'] ?? null;
             if ($next === null || $next === '') {
                 break;
             }

@@ -6,6 +6,7 @@ namespace App\IngestionFeature\Infrastructure\RateLimiter;
 
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\RateLimiter\Exception\MaxWaitDurationExceededException;
 use Symfony\Component\RateLimiter\RateLimiterFactory;
 
@@ -32,20 +33,21 @@ final class SupplierRateLimitDecorator implements CatalogSourceInterface
         private readonly CatalogSourceInterface $inner,
         private readonly RateLimiterFactory $limiterFactory,
         private readonly string $supplierCode,
+        private readonly LoggerInterface $integrationLogger,
     ) {
     }
 
-    public function pull(): \Generator
+    public function pull(?string $cursor = null): \Generator
     {
         $limiter = $this->limiterFactory->create();
         $inner = null;
-        $yielded = false;
+        $pages = 0;
 
         while (true) {
             try {
                 $rateLimit = $limiter->reserve(1, self::MAX_WAIT_SECONDS);
             } catch (MaxWaitDurationExceededException $e) {
-                if (!$yielded) {
+                if ($pages === 0) {
                     throw new SupplierPullFailedException(
                         $this->supplierCode,
                         sprintf(
@@ -55,7 +57,14 @@ final class SupplierRateLimitDecorator implements CatalogSourceInterface
                     );
                 }
 
-                break; // trailing token — the limiter consumed nothing
+                // trailing token after real work — the limiter consumed
+                // nothing; the remaining pages continue next window
+                $this->integrationLogger->warning('Pull throttled; continuing next window', [
+                    'supplier_id' => $this->supplierCode,
+                    'outcome' => 'pull_throttled',
+                    'pages' => $pages,
+                ]);
+                break;
             }
 
             $rateLimit->wait();
@@ -64,7 +73,7 @@ final class SupplierRateLimitDecorator implements CatalogSourceInterface
             // a Generator is lazy — the actual fetch happens on rewind()/next()
             // (the port return type : \Generator guarantees the laziness)
             if ($inner === null) {
-                $inner = $this->inner->pull();
+                $inner = $this->inner->pull($cursor);
                 $inner->rewind();
             } else {
                 $inner->next();
@@ -74,7 +83,7 @@ final class SupplierRateLimitDecorator implements CatalogSourceInterface
                 break;
             }
 
-            $yielded = true;
+            ++$pages;
             yield $inner->current();
         }
     }

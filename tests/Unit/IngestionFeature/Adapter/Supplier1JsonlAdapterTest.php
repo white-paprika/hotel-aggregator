@@ -28,8 +28,7 @@ final class Supplier1JsonlAdapterTest extends TestCase
 
         self::assertCount(1, $pages);
 
-        /** @var NormalizedHotel[] $hotels */
-        $hotels = $pages[0];
+        $hotels = $pages[0]->hotels;
         self::assertCount(2, $hotels);
 
         $first = $hotels[0];
@@ -91,6 +90,6 @@ final class Supplier1JsonlAdapterTest extends TestCase
         $pages = iterator_to_array($adapter->pull(), false);
 
         self::assertCount(1, $pages);
-        self::assertCount(2, $pages[0]);
+        self::assertCount(2, $pages[0]->hotels);
     }
 }
