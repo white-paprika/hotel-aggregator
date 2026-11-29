@@ -47,6 +47,21 @@ final class BatchInsertBuilder
         return $this->columns;
     }
 
+    /**
+     * Renders the multi-VALUES part of the statement for all rows added so
+     * far. Every artifact derives from the column list declared in the
+     * constructor: the placeholders are `:column_N` (N = row index), the
+     * params are keyed the same way, and only columns declared in $types
+     * appear in the type map.
+     *
+     * For columns ['a', 'b'] with two rows the result is:
+     *
+     *   sql:    "(:a_0, :b_0), (:a_1, :b_1)"
+     *   params: ['a_0' => ..., 'b_0' => ..., 'a_1' => ..., 'b_1' => ...]
+     *   types:  only the keys whose column has a declared DBAL type
+     *
+     * @throws \LogicException when a row is missing one of the declared columns
+     */
     public function values(): BatchInsertValues
     {
         $tuples = [];
