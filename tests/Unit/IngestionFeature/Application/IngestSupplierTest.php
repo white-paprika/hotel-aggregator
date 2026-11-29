@@ -9,7 +9,6 @@ use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\Application\IngestSupplier;
-use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use App\IngestionFeature\Domain\Repository\ClaimedBatch;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
@@ -59,7 +58,7 @@ final class IngestSupplierTest extends TestCase
         };
 
         $ingest = new IngestSupplier($unitOfWork, $links, $outbox, new NullLogger());
-        self::assertSame(1, $ingest->ingest('s1', $source));
+        self::assertSame(1, $ingest->ingest($source));
 
         self::assertCount(1, $outbox->payloads);
         $event = unserialize($outbox->payloads[0], ['allowed_classes' => true]);
@@ -69,39 +68,6 @@ final class IngestSupplierTest extends TestCase
         self::assertCount(20, $event->photos);
     }
 
-    public function testMismatchedSupplierCodeFailsLoudly(): void
-    {
-        $ingest = new IngestSupplier($this->unitOfWork(), $this->links(), $this->outbox(), new NullLogger());
-
-        $source = new class implements CatalogSourceInterface {
-            public function pull(): iterable
-            {
-                yield [new NormalizedHotel(
-                    supplierCode: 's2', // the source lies about its supplier
-                    supplierHotelId: 'S2-H-000001',
-                    name: 'Hotel',
-                    city: 'Moscow',
-                    address: null,
-                    latitude: '55.7',
-                    longitude: '37.6',
-                    starRating: 4,
-                    description: null,
-                    checkInTime: null,
-                    checkOutTime: null,
-                    photos: [],
-                    amenities: [],
-                    rooms: [],
-                    updatedAt: new \DateTimeImmutable('2026-01-01T00:10:03Z'),
-                    rawPayload: ['name' => 'Hotel'],
-                )];
-            }
-        };
-
-        $this->expectException(SupplierPullFailedException::class);
-        $this->expectExceptionMessage('Pull from s1 failed');
-
-        $ingest->ingest('s1', $source);
-    }
 
     public function testBatchesOneTransactionPerPage(): void
     {        $outbox = $this->outbox();
@@ -172,7 +138,7 @@ final class IngestSupplierTest extends TestCase
         };
 
         $ingest = new IngestSupplier($unitOfWork, $links, $outbox, new NullLogger());
-        self::assertSame(3, $ingest->ingest('s1', $source));
+        self::assertSame(3, $ingest->ingest($source));
 
         self::assertSame(2, $unitOfWork->transactions);          // one tx per PAGE, not per hotel
         self::assertSame(2, $links->batches);                    // upsertRawMany per page

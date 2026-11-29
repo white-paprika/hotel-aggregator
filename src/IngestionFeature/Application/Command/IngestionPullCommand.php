@@ -51,7 +51,7 @@ final class IngestionPullCommand extends Command
 
         try {
             $source = $this->sources->get($supplierCode);
-            $ingested = $this->ingestSupplier->ingest($supplierCode, $source);
+            $ingested = $this->ingestSupplier->ingest($source);
 
             $output->writeln(sprintf(
                 '<info>Ingested %d hotels from %s.</info>',

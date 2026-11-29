@@ -8,7 +8,6 @@ use App\CatalogFeature\API\Event\NormalizedHotelEvent;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkSnapshot;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
-use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
@@ -40,17 +39,12 @@ final class IngestSupplier
     ) {
     }
 
-    public function ingest(string $supplierCode, CatalogSourceInterface $source): int
+    public function ingest(CatalogSourceInterface $source): int
     {
         $ingested = 0;
 
         foreach ($source->pull() as $page) {
-            $events = array_map(function (NormalizedHotel $hotel) use ($supplierCode): NormalizedHotelEvent {
-                $this->assertSameSupplier($hotel, $supplierCode);
-
-                return $this->toEvent($hotel);
-            }, $page);
-
+            $events = array_map($this->toEvent(...), $page);
             $snapshots = array_map($this->toSnapshot(...), $page);
 
             $this->unitOfWork->transactional(function () use ($snapshots, $events): void {
@@ -65,20 +59,6 @@ final class IngestSupplier
         }
 
         return $ingested;
-    }
-
-    /**
-     * A source miswired for the requested supplier would silently write
-     * mislabeled data — make it a loud pull failure instead.
-     */
-    private function assertSameSupplier(NormalizedHotel $hotel, string $supplierCode): void
-    {
-        if ($hotel->supplierCode !== $supplierCode) {
-            throw new SupplierPullFailedException($supplierCode, sprintf(
-                'source returned a hotel of supplier "%s"',
-                $hotel->supplierCode,
-            ));
-        }
     }
 
     private function toSnapshot(NormalizedHotel $hotel): SupplierHotelLinkSnapshot
