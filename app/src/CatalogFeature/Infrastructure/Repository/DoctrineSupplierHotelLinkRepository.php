@@ -8,6 +8,7 @@ use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkSnapshot;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
 use App\Shared\Infrastructure\Persistence\Doctrine\BatchInsertBuilder;
+use App\Shared\Infrastructure\Persistence\Doctrine\SqlIdentifier;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\Clock\ClockInterface;
@@ -33,6 +34,11 @@ final class DoctrineSupplierHotelLinkRepository implements SupplierHotelLinkRepo
 
     /** @var array<string, mixed> */
     private const TYPES = [
+        'supplier_code' => Types::STRING,
+        'supplier_hotel_id' => Types::STRING,
+        'canonical_hotel_id' => Types::BIGINT,
+        'match_method' => Types::STRING,
+        'confidence_score' => Types::STRING,
         'is_locked' => Types::BOOLEAN,
         'raw_payload' => 'jsonb',
         'linked_at' => Types::DATETIMETZ_IMMUTABLE,
@@ -69,6 +75,10 @@ final class DoctrineSupplierHotelLinkRepository implements SupplierHotelLinkRepo
             [
                 'supplier_code' => $supplierCode,
                 'supplier_hotel_id' => $supplierHotelId,
+            ],
+            [
+                'supplier_code' => Types::STRING,
+                'supplier_hotel_id' => Types::STRING,
             ],
         )->fetchAssociative();
 
@@ -127,7 +137,7 @@ ON CONFLICT (supplier_code, supplier_hotel_id) DO UPDATE SET
     raw_payload = excluded.raw_payload,
     linked_at = excluded.linked_at
 SQL,
-                implode(', ', $batch->columns()),
+                SqlIdentifier::columnList($batch->columns()),
                 $values->sql,
             ),
             $values->params,
@@ -161,6 +171,8 @@ SQL,
                 'linked_at' => $this->clock->now(),
             ],
             [
+                'supplier_code' => Types::STRING,
+                'supplier_hotel_id' => Types::STRING,
                 'canonical_hotel_id' => Types::BIGINT,
                 'raw_payload' => 'jsonb',
                 'linked_at' => Types::DATETIMETZ_IMMUTABLE,

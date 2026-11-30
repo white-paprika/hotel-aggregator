@@ -51,6 +51,10 @@ SQL,
             [
                 'id' => Types::GUID,
                 'message_id' => Types::GUID,
+                'supplier_code' => Types::STRING,
+                'supplier_hotel_id' => Types::STRING,
+                'failure_kind' => Types::STRING,
+                'failure_reason' => Types::STRING,
                 'occurred_at' => Types::DATETIMETZ_IMMUTABLE,
             ],
         );
@@ -75,6 +79,8 @@ SQL,
             ],
             [
                 'resolved_at' => Types::DATETIMETZ_IMMUTABLE,
+                'supplier_code' => Types::STRING,
+                'supplier_hotel_id' => Types::STRING,
             ],
         );
     }

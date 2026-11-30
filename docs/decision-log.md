@@ -3,6 +3,59 @@
 > Timestamped, dated decisions with rationale. Newest first. Each entry names: what was decided,
 > why, and **what would change it**. Consult this before reopening a settled question.
 
+## 2026-11-30 — SQL safety policy: bound values, guarded identifiers, explicit types
+
+**Decided.** Raw SQL in the repositories stays, but under three executable rules (not discipline):
+
+1. **Values are only ever bound parameters** (`executeStatement`/`executeQuery` with `$params`);
+   interpolating a value into the statement text is forbidden.
+2. **Identifiers are guarded**: every column-name render path goes through
+   `Shared/Infrastructure/Persistence/Doctrine/SqlIdentifier` (`^[a-z_][a-z0-9_]*$`, throws
+   `\LogicException`), wired into `DoctrineCanonicalHotelRepository`, `BatchInsertBuilder`
+   (→ outbox + link batch inserts) and the link-repo render site.
+3. **Every bound value carries an explicit DBAL type** — no default string coercion anywhere
+   (audited all 16 raw-SQL call sites; gaps closed in outbox/link/failure/quarantine repos and
+   the canonical `types()` map).
+
+**Proof tests**: `SqlIdentifierTest` (unit, accepts/rejects matrix) and
+`SqlInjectionResistanceTest` (functional — hostile payloads in name/city/address/description/
+raw_payload stored verbatim; schema survives; `'; DROP TABLE ... --` stays data).
+
+**Why.** The audit showed values were already always bound, but identifier interpolation and
+untyped params rested on review discipline alone. The guard converts the one non-parameterizable
+surface (identifiers) into a loud failure; explicit types remove coercion ambiguity; the
+functional test proves inertness end-to-end instead of by inspection.
+
+**What would change it.** A legitimate need to interpolate a non-constant identifier (Phase 3
+search sorting/filtering) — allowed only via a whitelist map in code, still through
+`SqlIdentifier`. See also the two deferred triggers below.
+
+## 2026-11-30 — Deferred trigger: PHPStan level 9 + banned DBAL calls (L2)
+
+**Decided.** NOT adding PHPStan yet. When added: level 9 + `spaze/phpstan-disallowed-calls`
+forbidding `Connection::exec()`, `query()`, `prepare()`, `quote()` — the DBAL APIs that bypass
+parameter binding — so new raw SQL cannot regress the policy above.
+
+**Why deferred.** Zero static-analysis culture in the codebase today; the policy + guard + proof
+tests cover the current 16 call sites.
+
+**Reopen when.** Any new raw-SQL module lands; Phase 3 search queries arrive; or a second
+developer joins (tooling ROI crosses the line).
+
+## 2026-11-30 — Deferred trigger: split DB roles (migration owner vs runtime DML) (L4)
+
+**Decided.** NOT splitting Postgres roles yet. When done: `app` = owner used **only** for
+migrations; `app_runtime` = DML-only (no DDL, `USAGE` on sequences) for the aggregator, worker
+and relay runtimes; migrations move out of the worker/ingestion entrypoints into a dedicated
+one-shot step. Then even a hypothetical successful injection has no DDL surface.
+
+**Why deferred.** All credentials are dev-only and the app never sees real user data; the
+entrypoint restructure is the largest cost for a defense-in-depth layer whose threat model does
+not exist yet.
+
+**Reopen when.** The app handles real user data, deploys beyond local dev, or any supplier token
+becomes non-fake.
+
 ## 2026-11-29T20:18Z — Pull cursor persistence: slow-cadence paginated pulls now make real progress
 
 **Problem (owner-driven).** Without a persisted frontier, a throttled paginated pull silently

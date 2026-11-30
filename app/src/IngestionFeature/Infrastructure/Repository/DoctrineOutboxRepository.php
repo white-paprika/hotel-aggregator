@@ -25,6 +25,8 @@ final class DoctrineOutboxRepository implements OutboxRepositoryInterface
     /** @var array<string, mixed> */
     private const TYPES = [
         'id' => Types::GUID,
+        'message_type' => Types::STRING,
+        'payload' => Types::STRING,
         'created_at' => Types::DATETIMETZ_IMMUTABLE,
     ];
 
@@ -48,6 +50,8 @@ final class DoctrineOutboxRepository implements OutboxRepositoryInterface
             ],
             [
                 'id' => Types::GUID,
+                'type' => Types::STRING,
+                'payload' => Types::STRING,
                 'created_at' => Types::DATETIMETZ_IMMUTABLE,
             ],
         );

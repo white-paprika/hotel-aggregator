@@ -19,11 +19,14 @@ final class BatchInsertBuilder
     /**
      * @param list<string>           $columns column order — the single source of truth
      * @param array<string, mixed>   $types   column => DBAL type, only for columns that need one
+     *
+     * @throws \LogicException when a column name is not a plain SQL identifier
      */
     public function __construct(
         private readonly array $columns,
         private readonly array $types = [],
     ) {
+        SqlIdentifier::assertList($this->columns);
     }
 
     /**

@@ -9,6 +9,7 @@ use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\LwwWriteResult;
 use App\CatalogFeature\Infrastructure\Persistence\Doctrine\CanonicalHotelDomainMapper;
 use App\CatalogFeature\Infrastructure\Persistence\Doctrine\Entity\CanonicalHotel as HotelEntity;
+use App\Shared\Infrastructure\Persistence\Doctrine\SqlIdentifier;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
 
@@ -48,7 +49,7 @@ final class DoctrineCanonicalHotelRepository implements CanonicalHotelRepository
 
         $sql = sprintf(
             'INSERT INTO canonical_hotels (%s) VALUES (%s) RETURNING id',
-            implode(', ', $columns),
+            SqlIdentifier::columnList($columns),
             self::placeholders($columns),
         );
 
@@ -75,7 +76,7 @@ ON CONFLICT (id) DO UPDATE SET
 WHERE canonical_hotels.updated_at < excluded.updated_at
 RETURNING (xmax = 0)::int AS inserted
 SQL,
-            implode(', ', $columns),
+            SqlIdentifier::columnList($columns),
             self::placeholders($columns),
             self::setClause($columns),
         );
@@ -128,6 +129,8 @@ SQL,
      */
     private static function placeholders(array $columns): string
     {
+        SqlIdentifier::assertList($columns);
+
         return implode(', ', array_map(
             static fn (string $column): string => ':' . $column,
             $columns,
@@ -141,6 +144,8 @@ SQL,
      */
     private static function setClause(array $columns): string
     {
+        SqlIdentifier::assertList($columns);
+
         return implode(', ', array_map(
             static fn (string $column): string => $column . ' = excluded.' . $column,
             $columns,
@@ -148,12 +153,26 @@ SQL,
     }
 
     /**
+     * Explicit DBAL type for every column of columnValues(): no bound value
+     * may rely on the driver's default string coercion.
+     *
      * @return array<string, mixed>
      */
     private function types(): array
     {
         return [
+            'name' => Types::STRING,
+            'city' => Types::STRING,
+            'address' => Types::STRING,
+            'normalized_address' => Types::STRING,
+            'latitude' => Types::FLOAT,
+            'longitude' => Types::FLOAT,
+            'star_rating' => Types::INTEGER,
+            'description' => Types::STRING,
+            'check_in_time' => Types::STRING,
+            'check_out_time' => Types::STRING,
             'photos' => 'jsonb',
+            'primary_supplier_code' => Types::STRING,
             'updated_at' => Types::DATETIMETZ_IMMUTABLE,
         ];
     }

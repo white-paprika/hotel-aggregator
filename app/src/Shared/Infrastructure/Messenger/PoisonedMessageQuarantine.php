@@ -41,6 +41,10 @@ SQL,
             ],
             [
                 'id' => Types::GUID,
+                'body_hash' => Types::STRING,
+                'body' => Types::STRING,
+                'headers' => Types::STRING,
+                'failure_reason' => Types::STRING,
                 'occurred_at' => Types::DATETIMETZ_IMMUTABLE,
             ],
         );
