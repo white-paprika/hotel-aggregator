@@ -48,7 +48,7 @@ The **next milestone** (per `docs/build-plan.md`) is **Phase 3 — Search + cach
     └── runtime-and-infrastructure-guide.md  # everything outside src/: Docker/FrankenPHP/Caddy/Runtime/env/healthchecks (interview-prep)
 ```
 
-`app/` is its **own git repo** (so changes vs. the pristine Symfony skeleton are reviewable as a diff).
+This whole folder is **one private monorepo** (`white-paprika/hotel-aggregator` on GitHub). `app/` was originally its own repo; its history was imported intact via `git subtree add --prefix app` (the older commits show up in `git log` under `app/`), so changes vs. the pristine Symfony skeleton remain reviewable as a diff.
 
 ## 4. The three suppliers (contract summary — details in `docs/suppliers.md`)
 
@@ -112,6 +112,15 @@ Build the app services in **one Symfony 7.4 codebase** (`app/`) with **two runti
 
 ## 8. How to run & test
 
+Fresh clone (second PC):
+```bash
+git clone git@github.com:white-paprika/hotel-aggregator.git
+cd hotel-aggregator
+docker compose up -d --build
+# optional local php -S dev of one sim (needs Postgres+Redis on the host):
+#   cp supplierN-sim/.env.example supplierN-sim/.env
+```
+
 ```bash
 # everything (sims + infra)
 docker compose up -d
@@ -119,7 +128,7 @@ docker compose up -d
 # seed a catalog (each sim)
 docker compose exec supplier1-sim php bin/generate-fixtures supplier1 --hotels=100
 docker compose exec supplier2-sim php bin/generate-fixtures supplier2 --hotels=100
-docker compose exec supplier3-sim php bin/generate-fixtures supplier3 --hotels=100
+docker compose exec supplier3-sim php bin/generate-fixtures supplier3 --hotels=5000
 ```
 
 App (`app/`) — Symfony 7.4:
