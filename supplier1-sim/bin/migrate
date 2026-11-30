@@ -1,0 +1,33 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Supplier1Sim\Db\Connection;
+use Supplier1Sim\Support\Env;
+
+require dirname(__DIR__) . '/vendor/autoload.php';
+
+$databaseUrl = Env::string('DATABASE_URL');
+if ($databaseUrl === null) {
+    fwrite(STDERR, "DATABASE_URL is required.\n");
+    exit(1);
+}
+
+$schema = file_get_contents(dirname(__DIR__) . '/db/schema.sql');
+if ($schema === false) {
+    fwrite(STDERR, "Cannot read db/schema.sql\n");
+    exit(1);
+}
+
+$pdo = Connection::fromUrl($databaseUrl);
+$parts = preg_split('/;\s*(?:\R|$)/', $schema) ?: [];
+foreach ($parts as $statement) {
+    $statement = trim($statement);
+    if ($statement === '') {
+        continue;
+    }
+    $pdo->exec($statement);
+}
+
+fwrite(STDOUT, "migrated\n");

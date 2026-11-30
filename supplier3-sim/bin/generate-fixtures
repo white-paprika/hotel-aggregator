@@ -1,0 +1,70 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Supplier3Sim\Db\Connection;
+use Supplier3Sim\Fixture\FixtureGenerator;
+use Supplier3Sim\Support\Env;
+
+require dirname(__DIR__) . '/vendor/autoload.php';
+
+/**
+ * @param list<string> $argv
+ */
+function usage(): void
+{
+    $message = <<<TXT
+Usage: generate-fixtures supplier3 --hotels=N [--rooms-per-hotel=2]
+
+Seeds supplier3_hotels. Re-running truncates the catalog first.
+Prices are stored on room types (scroll-api catalog, no dump).
+
+TXT;
+    fwrite(STDERR, $message);
+}
+
+$supplier = null;
+$hotels = null;
+$roomsPerHotel = 2;
+
+foreach (array_slice($argv, 1) as $arg) {
+    if ($arg === '--help' || $arg === '-h') {
+        usage();
+        exit(0);
+    }
+    if (str_starts_with($arg, '--hotels=')) {
+        $hotels = (int) substr($arg, strlen('--hotels='));
+        continue;
+    }
+    if (str_starts_with($arg, '--rooms-per-hotel=')) {
+        $roomsPerHotel = (int) substr($arg, strlen('--rooms-per-hotel='));
+        continue;
+    }
+    if (str_starts_with($arg, '--')) {
+        fwrite(STDERR, "Unknown option {$arg}\n");
+        usage();
+        exit(1);
+    }
+    if ($supplier !== null) {
+        fwrite(STDERR, "Unexpected argument {$arg}\n");
+        usage();
+        exit(1);
+    }
+    $supplier = $arg;
+}
+
+if ($supplier !== 'supplier3' || $hotels === null || $hotels < 1 || $roomsPerHotel < 1) {
+    usage();
+    exit(1);
+}
+
+$databaseUrl = Env::string('DATABASE_URL');
+if ($databaseUrl === null) {
+    fwrite(STDERR, "DATABASE_URL is required.\n");
+    exit(1);
+}
+
+$generator = new FixtureGenerator(Connection::fromUrl($databaseUrl));
+$generator->seed($hotels, $roomsPerHotel);
+fwrite(STDOUT, "seeded {$hotels} hotels\n");

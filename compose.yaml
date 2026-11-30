@@ -1,0 +1,261 @@
+services:
+  # =====================================================================
+  # DEV compose (default). Identical to compose.prod.yaml except the source
+  # of every code service is BIND-MOUNTED from the host instead of baked
+  # into the image — code changes need no rebuild, only a restart:
+  #
+  #     docker compose restart aggregator-worker supplier-ingestion aggregator
+  #
+  # Long-running PHP processes (messenger:consume, the outbox relay) never
+  # reload code without a restart, even with a mount. For prod run:
+  #     docker compose -f compose.prod.yaml up -d --build
+  # =====================================================================
+  # ---------------------------------------------------------------------
+  # Third-party suppliers (simulated). Their infra is isolated from ours.
+  # ---------------------------------------------------------------------
+  supplier-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: suppliers
+      POSTGRES_PASSWORD: suppliers
+      POSTGRES_DB: suppliers
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U suppliers -d suppliers"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - supplier-pg:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d
+
+  supplier-redis:
+    image: redis:7-alpine
+    ports:
+      - "6381:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - supplier-redis:/data
+
+  supplier1-sim:
+    build:
+      context: ./supplier1-sim
+    volumes:
+      - ./supplier1-sim:/app # dev: bind-mounted source — restart, not rebuild
+    depends_on:
+      supplier-db:
+        condition: service_healthy
+      supplier-redis:
+        condition: service_healthy
+    environment:
+      SUPPLIER1_TOKEN: supplier1-dev-token
+      SUPPLIER1_PORT: "8080"
+      DATABASE_URL: postgresql://suppliers:suppliers@supplier-db:5432/supplier1
+      SUPPLIER1_REDIS_URL: tcp://supplier-redis:6379
+    ports:
+      - "8081:8080"
+
+  supplier2-sim:
+    build:
+      context: ./supplier2-sim
+    volumes:
+      - ./supplier2-sim:/app # dev: bind-mounted source — restart, not rebuild
+    depends_on:
+      supplier-db:
+        condition: service_healthy
+      supplier-redis:
+        condition: service_healthy
+    environment:
+      SUPPLIER2_TOKEN: supplier2-dev-token
+      SUPPLIER2_PORT: "8080"
+      DATABASE_URL: postgresql://suppliers:suppliers@supplier-db:5432/supplier2
+      SUPPLIER2_REDIS_URL: tcp://supplier-redis:6379
+    ports:
+      - "8082:8080"
+
+  supplier3-sim:
+    build:
+      context: ./supplier3-sim
+    volumes:
+      - ./supplier3-sim:/app # dev: bind-mounted source — restart, not rebuild
+    depends_on:
+      supplier-db:
+        condition: service_healthy
+      supplier-redis:
+        condition: service_healthy
+    environment:
+      SUPPLIER3_TOKEN: supplier3-dev-token
+      SUPPLIER3_PORT: "8080"
+      DATABASE_URL: postgresql://suppliers:suppliers@supplier-db:5432/supplier3
+      SUPPLIER3_REDIS_URL: tcp://supplier-redis:6379
+    ports:
+      - "8083:8080"
+
+  # ---------------------------------------------------------------------
+  # Our system (aggregator, ingestion, gateway).
+  # ---------------------------------------------------------------------
+  app-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: app
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - app-pg:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - app-redis:/data
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    environment:
+      RABBITMQ_DEFAULT_USER: app
+      RABBITMQ_DEFAULT_PASS: app
+    ports:
+      - "5672:5672"      # AMQP
+      - "15672:15672"    # management UI (guest:guest disabled; use app/app)
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - rabbitmq:/var/lib/rabbitmq
+
+  aggregator:
+    build:
+      context: ./app
+    volumes:
+      - ./app:/app # dev: bind-mounted source — restart, not rebuild
+    depends_on:
+      app-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_ENV: prod
+      APP_DEBUG: "0"
+      APP_ROLE: web
+      APP_SECRET: aggregator-dev-secret
+      APP_RUNTIME: 'Runtime\FrankenPhpSymfony\Runtime'
+      DATABASE_URL: postgresql://app:app@app-db:5432/app?serverVersion=16&charset=utf8
+      REDIS_URL: redis://redis:6379
+      LOCK_DSN: redis://redis:6379
+      MESSENGER_CONNECT_TIMEOUT: "${MESSENGER_CONNECT_TIMEOUT:-2}"
+      MESSENGER_WRITE_TIMEOUT: "${MESSENGER_WRITE_TIMEOUT:-2}"
+      MESSENGER_TRANSPORT_DSN: amqp://app:app@rabbitmq:5672/%2f/canonical?connect_timeout=${MESSENGER_CONNECT_TIMEOUT:-2}&write_timeout=${MESSENGER_WRITE_TIMEOUT:-2}
+      FAILED_TRANSPORT_DSN: amqp://app:app@rabbitmq:5672/%2f/failed?connect_timeout=${MESSENGER_CONNECT_TIMEOUT:-2}&write_timeout=${MESSENGER_WRITE_TIMEOUT:-2}
+    ports:
+      - "8084:80"
+    healthcheck:
+      test: ["CMD-SHELL", "sh /app/docker/healthcheck.sh"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
+
+  aggregator-worker:
+    build:
+      context: ./app
+    volumes:
+      - ./app:/app # dev: bind-mounted source — restart, not rebuild
+    command: ["sh", "/app/docker/worker-entrypoint.sh", "ingestion", "--time-limit=3600", "--memory-limit=96M"]
+    # Scale horizontally: docker compose up -d --scale aggregator-worker=N
+    # (verified with 3 workers: RabbitMQ round-robins; the inbox gate + LWW upsert
+    # make concurrent consumers race-safe).
+    depends_on:
+      app-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      APP_ENV: prod
+      APP_DEBUG: "0"
+      APP_ROLE: worker
+      APP_SECRET: aggregator-dev-secret
+      DATABASE_URL: postgresql://app:app@app-db:5432/app?serverVersion=16&charset=utf8
+      REDIS_URL: redis://redis:6379
+      LOCK_DSN: redis://redis:6379
+      MESSENGER_CONNECT_TIMEOUT: "${MESSENGER_CONNECT_TIMEOUT:-2}"
+      MESSENGER_WRITE_TIMEOUT: "${MESSENGER_WRITE_TIMEOUT:-2}"
+      MESSENGER_TRANSPORT_DSN: amqp://app:app@rabbitmq:5672/%2f/canonical?connect_timeout=${MESSENGER_CONNECT_TIMEOUT:-2}&write_timeout=${MESSENGER_WRITE_TIMEOUT:-2}
+      FAILED_TRANSPORT_DSN: amqp://app:app@rabbitmq:5672/%2f/failed?connect_timeout=${MESSENGER_CONNECT_TIMEOUT:-2}&write_timeout=${MESSENGER_WRITE_TIMEOUT:-2}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "php /app/bin/console messenger:stats >/dev/null 2>&1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+  supplier-ingestion:
+    build:
+      context: ./app
+    volumes:
+      - ./app:/app # dev: bind-mounted source — restart, not rebuild
+    command: ["sh", "/app/docker/ingestion-entrypoint.sh"]
+    depends_on:
+      app-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      APP_ENV: prod
+      APP_DEBUG: "0"
+      APP_ROLE: relay
+      APP_SECRET: aggregator-dev-secret
+      DATABASE_URL: postgresql://app:app@app-db:5432/app?serverVersion=16&charset=utf8
+      REDIS_URL: redis://redis:6379
+      LOCK_DSN: redis://redis:6379
+      MESSENGER_CONNECT_TIMEOUT: "${MESSENGER_CONNECT_TIMEOUT:-2}"
+      MESSENGER_WRITE_TIMEOUT: "${MESSENGER_WRITE_TIMEOUT:-2}"
+      MESSENGER_TRANSPORT_DSN: amqp://app:app@rabbitmq:5672/%2f/canonical?connect_timeout=${MESSENGER_CONNECT_TIMEOUT:-2}&write_timeout=${MESSENGER_WRITE_TIMEOUT:-2}
+      FAILED_TRANSPORT_DSN: amqp://app:app@rabbitmq:5672/%2f/failed?connect_timeout=${MESSENGER_CONNECT_TIMEOUT:-2}&write_timeout=${MESSENGER_WRITE_TIMEOUT:-2}
+      RELAY_BATCH_SIZE: "200"
+      RELAY_MAX_MEMORY_BYTES: "67108864"
+      RELAY_MAX_PAYLOAD_BYTES: "1048576"
+      RELAY_CLAIM_EXPIRY_SECONDS: "30"
+      RELAY_RENEWAL_INTERVAL_SECONDS: "10"
+      SUPPLIER1_BASE_URL: http://supplier1-sim:8080
+      SUPPLIER1_TOKEN: supplier1-dev-token
+      SUPPLIER2_BASE_URL: http://supplier2-sim:8080
+      SUPPLIER2_TOKEN: supplier2-dev-token
+      SUPPLIER3_BASE_URL: http://supplier3-sim:8080
+      SUPPLIER3_TOKEN: supplier3-dev-token
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "php /app/bin/console messenger:stats >/dev/null 2>&1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  supplier-pg:
+  supplier-redis:
+  app-pg:
+  app-redis:
+  rabbitmq:

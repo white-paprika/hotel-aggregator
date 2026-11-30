@@ -1,0 +1,29 @@
+{
+  "name": "hotels-aggregator/supplier3-sim",
+  "description": "Stateful HTTP simulator of Supplier 3. Scroll-api catalog in PostgreSQL; async booking with status polling, and admin controls in one process.",
+  "type": "project",
+  "require": {
+    "php": ">=8.3",
+    "predis/predis": "^2.0"
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^11.5"
+  },
+  "autoload": {
+    "psr-4": {
+      "Supplier3Sim\\": "src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "Supplier3Sim\\Tests\\": "tests/"
+    }
+  },
+  "scripts": {
+    "test": "phpunit",
+    "test-unit": "phpunit --testsuite unit"
+  },
+  "config": {
+    "sort-packages": true
+  }
+}

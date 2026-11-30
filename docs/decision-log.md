@@ -1,0 +1,788 @@
+# Decision log
+
+> Timestamped, dated decisions with rationale. Newest first. Each entry names: what was decided,
+> why, and **what would change it**. Consult this before reopening a settled question.
+
+## 2026-11-29T20:18Z — Pull cursor persistence: slow-cadence paginated pulls now make real progress
+
+**Problem (owner-driven).** Without a persisted frontier, a throttled paginated pull silently
+froze at page 1: every run starts at `since=null`/`cursor=null`, fetches page 1, and the
+decorator's trailing token (`wait > MAX_WAIT`) stops the pull — the second page's token is a full
+cadence window away. Page 2 would never be ingested, and the silent break made it look like
+completion.
+
+**Decided:**
+
+- **`PullPage`** (`API/Service`): the yielded unit is now `hotels + ?string nextCursor` — the
+  adapters knew the cursor at the yield point, the consumer needed it.
+- **Port**: `pull(?string $cursor = null)` — the supplier-defined resume point (S1 keyset
+  `since`, S3 scroll offset, S2 ignores). Still `: \Generator` (laziness is language-enforced).
+- **`SupplierPullCursorStoreInterface`** + `RedisSupplierPullCursorStore`
+  (`cache.pull_cursors` pool, keys `pull_cursor_<supplier>`, no TTL — the frontier must survive
+  between scheduled runs).
+- **Persistence semantics**: `IngestSupplier` sets the cursor **after the page transaction
+  commits** (a crash keeps the old cursor → idempotent re-walk); `nextCursor = null` is never
+  persisted (the stored frontier stays at the last real value, so the next run fetches rows
+  updated after it); Redis failures warn and fall back to the idempotent re-fetch.
+- **Decorator**: forwards the resume cursor to the inner source; logs a warning on the throttled
+  trailing stop (`pull_throttled`, page count) so partial pulls stop looking like completion.
+
+**Verified live** (S1, 2500 fixtures, 3 pages): run 1 ingested 2502 (2500 + the known −1s cursor
+overlap), the frontier landed in Redis, run 2 ingested only the 501-row tail — true incremental
+pulls.
+
+**What would change it.** A DB-backed cursor table if Redis resets become unacceptable (Redis is
+already the system's ephemeral-but-recoverable state home); per-run persistence if per-page
+granularity proves too chatty (it isn't — one SET per page).
+
+---
+
+## 2026-11-29T12:07Z — Pull batching (Phase A+B): page-level transactions + multi-row statements
+
+**Problem (owner-driven, highload).** The pull ran one DB transaction per hotel (link upsert +
+outbox append) — M transactions / 2M statements / M commits for M hotels; the dominant DB cost
+of the pipeline. Full rationale/tradeoffs: `docs/pull-optimization-plan.md`.
+
+**Decided (owner answers baked in).** Page-level transactions + multi-row statements:
+
+- **Phase A**: one transaction per PAGE (S1 = 1000 rows/page) — commits drop ~1000×; a failed
+  page rolls back whole and re-pulls from the cursor (upsertRaw idempotent, LWW absorbs the
+  regenerated events).
+- **Phase B**: `OutboxRepositoryInterface::appendMany` (multi-VALUES INSERT, UUIDs in one
+  statement) + `SupplierHotelLinkRepositoryInterface::upsertRawMany` (multi-VALUES
+  INSERT … ON CONFLICT) — statements drop to 2 per page.
+- Chunk = the adapter's page (cursor-aligned, no partial-page bookkeeping); no statement row
+  cap (page sizes are adapter-bounded). C4 caps stay in `toEvent()` — the normalization point
+  is unchanged.
+- Benchmark targets agreed: backfill 1M hotels on S1; consumer throughput at worker scale
+  N = 1/3/5 via the existing metrics.
+
+**What would change it.** Async page prefetch (Lever 2) if supplier network latency dominates;
+S2 streamed XML parse if the full-dump buffering shows memory pressure; a statement row cap if
+pages ever outgrow Postgres's comfortable statement size.
+
+---
+
+## 2026-11-29T10:27Z — Relay second-pass hardening: self-recycling memory limit, payload size cap, reclaimed metric
+
+**Problem (second deep review — see `docs/relay-critical-review.md` "Second pass").** Three gaps
+survived the earlier fixes: the relay process had no leak-recycling limit (the consumer had
+`--memory-limit`, the relay would crash at the 128M ini instead of recycling); one fat outbox
+row could OOM the relay (DB data is trusted, not just pull-capped data); lease-expiry duplicate
+sends were unmeasurable.
+
+**Decided:**
+
+- **N1** `RELAY_MAX_MEMORY_BYTES=67108864` (64M, below the ini): the command checks
+  `memory_get_usage(true)` after each drain and exits **0** with a signal line — the restart
+  policy recycles a fresh relay; a leak ends as a clean recycle, not a mid-batch crash.
+- **N2** `RELAY_MAX_PAYLOAD_BYTES=1048576` (1MB): `OutboxPayloadDecoder` rejects oversized
+  payloads as `corrupt('payload exceeds size limit')` before unserialize; the publisher drops
+  them with the signal log.
+- **N3** `claimLocked` returns `ClaimedBatch` (items + `reclaimed` count via the
+  `claimed_at IS NOT NULL` select flag); the count flows through `DrainBatchResult` into the
+  `ingestion.relay.reclaimed` metric — lease-expiry double-sends are now measurable.
+
+**What would change them.** Memory cap: raise only alongside the ini (the invariant is
+`RELAY_MAX_MEMORY_BYTES < memory_limit`). Payload cap: raise only if legitimate payloads grow
+past 1MB (the pull caps at 10k description/20 photos — 1MB has 50× headroom). `message_type`
+integrity check and idle-wake notification remain documented follow-ups.
+
+---
+
+## 2026-11-28T09:40Z — Relay review closure: counters (F2) + cooperative stop (F4); F5 applied; F6 elaborated
+
+**Decided (closing the findings of `docs/relay-critical-review.md`):**
+
+- **F2 counters**: `OutboxRelay` injects the existing `CounterInterface` and emits
+  `ingestion.relay.published` (delta = sent), `.dropped`, `.failed` per drain — zero-delta
+  metrics are not emitted, so idle drains stay silent. The relay's throughput/failure rate is
+  now measurable like the write path's.
+- **F4 cooperative stop**: `drain(int $limit, ?\Closure $shouldStop)` asks the caller between
+  sends; the command passes `fn () => $this->shouldStop`, so SIGTERM breaks the batch gracefully
+  mid-send — what was sent gets marked, the rest stays leased (reclaimed after expiry). The
+  graceful shutdown contract no longer degrades under a slow-but-healthy broker.
+- **F5**: already applied earlier (expiry 30s with renewal kept) — recorded as done.
+- **F6 elaborated** (no code): unguarded `markPublished` is idempotent-by-design in the overlap
+  scenario; the catch-all is the "never die" contract with logs+healthcheck as the signal; the
+  second-precision lease is comfortable against the 14s-vs-30s guard margin.
+
+**What would change it.** F6.2 (log-spam loop under a persistent DB outage) remains the deferred
+Option A from the DB-outage discussion — backoff + transition logging in the command, reopen if
+the spam ever becomes a real ops cost.
+
+---
+
+## 2026-11-27T21:31Z — AMQP timeouts become env vars: the lease guard can no longer drift from the DSNs
+
+**Problem (F3 from the relay review).** The guard's per-send worst case hardcoded `4s`
+(connect 2s + write 2s), mirroring the literal `?connect_timeout=2&write_timeout=2` in the
+compose DSN strings — two copies of one fact, driftable silently.
+
+**Decided.** `MESSENGER_CONNECT_TIMEOUT` / `MESSENGER_WRITE_TIMEOUT` are the single source:
+the compose DSNs interpolate them (`${MESSENGER_CONNECT_TIMEOUT:-2}`, default 2), the app
+services receive them as env vars, and the guard injects them through `services.yaml` env
+processors and computes the worst case as their sum. Changing the timeouts now changes the
+DSNs and the guard together.
+
+**What would change it.** Nothing — the single-source rule applies to any future transport
+option the guard depends on.
+
+---
+
+## 2026-11-27T21:20Z — Lease renewal is time-only; the message-count trigger removed
+
+**Problem (owner-driven).** The renewal cadence had two triggers (every N successful sends OR
+every T seconds). Critical analysis showed the message trigger is redundant: the correctness
+bound is "between renewals a stamp ages at most `renewal_interval + one slow send` < expiry" —
+only the wall-clock tick tightens that. The message trigger's entire activity concentrates in
+**fast batches** (its only regime, since slow batches are already covered by the time tick),
+where the lease stamps are fractions of a second old and every firing is a pure-waste multi-row
+`renewClaim` UPDATE on the hot table — ~3 UPDATEs per 200-batch, ~15k per million messages,
+× N relays.
+
+**Decided.** Removed: `renewEveryMessages`/`recordSuccessfulSend()` from `BatchLease`,
+`RELAY_RENEWAL_EVERY_MESSAGES` env knob, the relay's counter call, and the message-threshold
+test. Kept: time threshold (`RELAY_RENEWAL_INTERVAL_SECONDS=10`), the guard (14s worst gap < 30s
+expiry). Result: identical correctness, zero renewal UPDATEs in healthy batches, one less knob.
+
+**What would change it.** Re-add a work-based trigger only if a future consumer's duplicate cost
+makes renewing mid-fast-batch worthwhile — no such consumer exists (the inbox gate keeps
+duplicates cheap).
+
+---
+
+## 2026-11-27T20:59Z — Relay scaling: BitmapOr claim indexes + 30s lease expiry; renewal kept
+
+**Problem (owner-driven).** The relay will run as N processes (`--scale supplier-ingestion=N`).
+Two review verdicts changed: (1) the claim query walked the whole leased backlog row-by-row
+(`claimed_at` was not in the pending index) — with N relays polling every second the cost is
+N × O(leased backlog)/s after any crash or broker outage; (2) lease renewal — previously judged
+"dead insurance" because a single relay cannot overlap itself — becomes the mechanism that lets
+crash recovery and mutual exclusion want opposite expiries.
+
+**Decided:**
+
+- **F1 fixed**: migration with a BitmapOr pair of partial indexes — one per OR branch:
+  `(created_at) WHERE published_at IS NULL AND claimed_at IS NULL` (FIFO, never-claimed) and
+  `(claimed_at) WHERE published_at IS NULL AND claimed_at IS NOT NULL` (oldest leases first).
+  The old `idx_outbox_pending` was dropped (superseded; its only consumer was the claim).
+  Interview-grade mechanics documented in `docs/relay-critical-review.md` (scaling section).
+- **Expiry 60s → 30s**: safe because renewal prevents mid-batch overlap; the shorter expiry is
+  pure crash-recovery speed (peers reclaim a dead relay's backlog within 30s). Guard still
+  passes: worst gap 14s < 30s.
+- **Renewal kept** (was: candidate for removal): under N relays a degraded-but-alive broker
+  (~300ms/send × 200 batch ≈ 60s) opens exactly the overlap window; renewal closes it while the
+  expiry stays short. Reopen the removal only if the relay stays single-instance forever.
+
+**What would change it.** A single-relay-only deployment would let renewal be dropped; a
+non-idempotent consumer (booking saga) would make duplicate prevention load-bearing, and the
+same renewal primitive transfers there.
+
+---
+
+## 2026-11-27T02:33Z — Outbox relay: Option B with lease renewal implemented (publish outside the transaction)
+
+**Problem (owner-driven).** The relay ran claim → broker sends → mark inside ONE DB transaction:
+duration = batch × broker RTT, a hung broker held outbox row locks, and the "atomicity" was fake
+(the publish can't roll back). Analysis + options live in
+`docs/outbox-relay-publish-ordering.md`.
+
+**Decided — Option B + lease renewal:**
+
+- **Three phases**: tx1 claims (unclaimed OR lease-expired, SQL-side `now()`, `FOR UPDATE SKIP
+  LOCKED`) + stamps `claimed_at` → publishes OUTSIDE any transaction with per-message success
+  tracking → tx2 marks **only the proven ids** (sent or dropped-as-corrupt). Blind batch marking
+  was rejected explicitly: it would mark never-sent rows published (message loss).
+- **Lease renewal**: `claimed_at` re-stamped every N messages / T seconds so a slow-but-healthy
+  broker can't outlive its own lease; in healthy operation it never fires. The claim timestamp
+  serves two masters (mutex during active work vs crash recovery) — renewal resolves the
+  tension: expiry stays short (60s → fast crash recovery) while batch size is a free knob
+  (`RELAY_BATCH_SIZE=200`).
+- **Client timeouts**: AMQP DSNs gained `connect_timeout=2&write_timeout=2` (no `read_timeout` —
+  no broker reads without confirms; no `confirm_timeout` — loss-detection, not dedupe; the
+  local-broker silent-loss window is negligible → documented reopen trigger). Fail-fast on the
+  first send error leaves rows leased for the expiry reclaim; a hung broker throws in ≤2s so
+  SIGTERM drains complete again.
+- **Startup guard** (pcntl-guard style): warns when `renewal_interval + send worst case ≥
+  claim_expiry` — the lease-gap invariant can't drift silently. Timestamps are second-precision
+  (`TIMESTAMP(0)`) — tests wait >1s across lease boundaries.
+- **Highload levers documented, not implemented** (§7 of the ordering doc): the pull-side
+  backfill INSERT loop is the real write bottleneck and the consumers are the process
+  bottleneck (`--scale aggregator-worker=N`); the relay itself publishes thousands/sec locally.
+
+**What would change it.** Remote broker → revisit confirms + lease tuning; relay scaling →
+`--scale supplier-ingestion=N` (already safe).
+
+---
+
+## 2026-11-27T00:31Z — Relay keeps publishing inside its transaction (Option A), with documented reopen triggers
+
+**Problem (owner discussion).** `OutboxRelay::drain()` runs claim → N broker sends → mark inside
+one DB transaction: transaction duration = batch × broker RTT, a hung broker holds outbox row
+locks, and the transaction is only DB-atomic (the publish can't be rolled back).
+
+**Decided — keep A, document the alternatives.** Full analysis in
+`docs/outbox-relay-publish-ordering.md`: A (current) vs B (publish outside, mark inside, with a
+claimed_at reclaim sweep) vs C (batch in-tx) vs D (broker-side dedupe). A wins on
+complexity-for-value: one relay, moderate load, and the at-least-once duplicates it produces are
+already absorbed by the inbox gate; B adds real machinery (visibility timeout + sweep) for a
+lock-hygiene problem we don't currently have. Invariants restated: **no loss** (send before
+mark), **duplicates allowed** (inbox dedupes), **poison never blocks** (drop path).
+
+**Reopen triggers (from the doc):** scaling to multiple relay instances with row contention;
+broker RTT becoming the majority of drain time; observed `idle in transaction` connections or a
+broker hang demonstrably holding outbox locks; measured throughput shortfall traced to the
+transaction. The B pattern is documented so the switch is a bounded piece of work.
+
+---
+
+## 2026-11-26T22:17Z — Graceful shutdown hardened: build-time pcntl guard + relay-only behavioral test
+
+**Problem (owner-driven).** Symmetric guards were missing: pcntl presence was only enforced by
+the Dockerfile extension list (a dev edit could silently degrade `docker stop` back to instant
+kills), and nothing tested the relay's graceful stop.
+
+**Decided — three layers, with a deliberate vendor/ours split:**
+
+1. **Dockerfile build-time guard**: `php -m | grep -q pcntl || (echo … && exit 1)` — the image
+   build fails if pcntl is ever removed from the extension list. `ext-pcntl` in composer.json
+   was considered and rejected (would block native-Windows devs; the build guard covers the
+   image, which is the only place it matters).
+2. **`IngestionRelayCommand::STARTED_MARKER`** — a readiness line printed at -v AFTER the
+   pcntl handlers are registered, before the loop. Two consumers: ops (visible "Relay started."
+   in startup logs) and the test (a synchronization point so a signal never arrives before the
+   handler exists).
+3. **`GracefulShutdownTest` (relay only)** — spawns `ingestion:relay` as a Process, waits for
+   STARTED_MARKER via `waitUntil()`, sends SIGTERM, asserts **exit 0** (0 = handler ran and the
+   loop ended by cooperation; 143 would mean the default action killed it). The marker-before-
+   signal ordering removes the classic boot-vs-signal race instead of relying on sleeps.
+
+**Why no consumer behavioral test.** `messenger:consume`'s signal handling is Symfony vendor
+code — re-testing it in our suite would test upstream, and the parts we own (pcntl in the image,
+exec/PID-1 in the entrypoint) are covered by the build guard and the container-level live
+verification respectively (PID-1 wiring cannot be exercised from a PHPUnit subprocess anyway).
+
+**What would change it.** A consumer test becomes worth it if we ever wrap/replace the consumer
+loop with our own code; the marker/waitUntil pattern transfers unchanged.
+
+---
+
+## 2026-11-26T21:56Z — pcntl added to the app image: graceful SIGTERM shutdown became real
+
+**Problem (found while explaining signal handling).** Symfony guards all signal registration with
+`function_exists('pcntl_…')` — and our image never installed `pcntl`. So the documented graceful
+stop (finish in-flight message → ack → exit 0) was dead code: SIGTERM took its default action
+(instant kill), every `docker stop`/deploy killed work mid-message. Data stayed safe (owned
+transactions roll back, inbox gate dedupes redeliveries) — but the tidy shutdown didn't exist.
+
+**Decided.** `pcntl` added to the Dockerfile (`install-php-extensions … pcntl`). Verified live:
+SIGTERM to the consumer logs "Stopping worker." and both consumer and relay exit **0**.
+
+**What would change it.** Nothing — pcntl is a tiny CLI-only extension; the invariant going
+forward is "the app image must include pcntl" (any Dockerfile/extension-list change must keep it).
+
+---
+
+## 2026-11-26T19:56Z — Worker memory limit lowered to 96M (must stay under the PHP ini ceiling)
+
+**Problem.** The image's PHP `memory_limit` ini is 128M, but the consumer ran
+`--memory-limit=256M` — the messenger limit could never trigger; PHP would fatal at 128M first,
+making the "graceful" recycling dead code (the exit still happened, but ungracefully).
+
+**Decided.** `--memory-limit=96M` on the worker (both compose files). Invariant to remember:
+**the messenger memory limit must always sit below the PHP ini `memory_limit`**, otherwise the
+graceful path never fires. Verified: `docker compose exec aggregator-worker php -i | grep memory_limit` = 128M.
+
+**What would change it.** Raise the ini in a shipped `php.ini` (then the messenger limit can rise
+proportionally); or remove the messenger limit and rely on the ini fatal + restart policy if
+graceful recycling is ever unwanted.
+
+---
+
+## 2026-11-26T17:18Z — Healthcheck redesign: system aggregation + feature-owned probes, no HealthFeature module
+
+**Problem (owner-driven).** The `/health` probe chain ran through the CatalogFeature public API
+(`HotelCatalogInterface::ping → Service → Manager → CatalogHealthInteractor → repo ping`) — an
+ops concern polluting the feature's port surface, with nowhere honest for Phase 3/5 probes
+(Redis, RabbitMQ) to live. A full standalone HealthFeature module was rejected: health has no
+domain logic (hollow DDD module) and a centralized module would become a coupling hub depending
+on every feature's infrastructure.
+
+**Decided (registry pattern).** System-level aggregation + feature-owned probes:
+
+- `HealthCheckInterface` (Shared port): `roles()`, `isCritical()`, `check(): HealthCheckResult`
+  (DTO with `name/healthy/detail`); checks are tagged `health.check` services.
+- **Per-runtime registration via `APP_ROLE`** (`web|worker|relay`, set in both compose files):
+  a `HealthCheckRegistry` filters checks by the current role — e.g. a future broker check belongs
+  only to worker/relay because the web runtime never touches RabbitMQ. Env-presence filtering was
+  rejected: all three runtimes have `MESSENGER_TRANSPORT_DSN` set, so presence signals
+  configuration, not usage.
+- **Severity**: critical failure → 503 `degraded`; non-critical (suppliers) → 200 `degraded`;
+  `HealthCheckRunner` computes the overall status.
+- **Payload restructured** to a stable array — `{"status","checks":[{"name","status","detail"}]}`.
+- `CanonicalDbHealthCheck` owns the raw `SELECT 1` (try/catch, detail = exception message);
+  `ping()` deleted from the canonical repository port and the whole CatalogFeature health slice
+  (`CatalogHealthInteractor`, service/manager methods) removed — the port stays pure domain.
+- `docker/healthcheck.sh` now checks the **HTTP 200 status line** (`ignore_errors` +
+  `$http_response_header`), payload-agnostic — the old `"db":"ok"` grep broke on the restructure
+  and would break on every future one.
+
+**What would change it.** A full `HealthFeature` module if health ever grows real logic (schedules,
+history, remediation); liveness-vs-readiness split if k8s orchestration arrives; per-check
+`detail` is already in the payload, so no schema change is needed to add diagnostics.
+
+---
+
+## 2026-11-25T07:32Z — Option B chosen: explicit UnitOfWork transactions replace the doctrine_transaction middleware
+
+**Problem.** Second critical review of the write path found the strongest remaining blind spot:
+the writer's whole contract (gate atomicity, the A1 FOR UPDATE lock) silently depended on an
+ambient `doctrine_transaction` middleware that the code could not see. Any future caller of
+`write()` outside the bus would degrade silently — raw SQL auto-commits, the lock holds nothing.
+
+**Decided (closes the A/B fork).** Option B: `UnitOfWorkInterface` moved to `App\Shared\Domain\Repository`,
+the middleware removed from `messenger.yaml`, and each atomic unit owns its transaction explicitly —
+the writer wraps gate + canonical writes, the handler wraps gate + failure record as one pair.
+Atomicity is now part of the code; the FOR UPDATE lock is always inside a real transaction.
+
+**Implementation bug found and fixed on the way.** `DoctrineUnitOfWork` used
+`EntityManager::wrapInTransaction()`, which closes the EntityManager on ANY exception (it assumes
+a failed flush corrupted the unit of work). A domain exception inside the write unit (the normal
+terminal path) left the manager closed, so the handler's failure-record transaction crashed with
+`EntityManagerClosed`. The unit now manages the DBAL connection transaction directly — our repos
+are raw SQL and never flush. Side-effect fix: the relay had the same latent bug (one DB error
+mid-drain would have closed the EM for the whole long-running process).
+
+**Also decided this session:**
+- **`messageIdGate`**: malformed UUID message ids are terminal (`TerminalReason::InvalidMessageId`)
+  instead of "invalid UUID" DB errors retrying forever. New kind persisted in `failure_kind`.
+- **`WriteOutcome::Duplicate`**: the writer distinguishes duplicate deliveries; the handler's
+  exhaustive `match` does zero follow-up work for them — no resolved-marking UPDATE on the hot
+  path during redelivery storms (highload decision).
+- **Serializer boundary clarified** (no code): the poison boundary is
+  `PoisonTolerantSerializer::decode` (undecodable bodies → `poisoned_messages` → `PoisonMessage`
+  no-op ack); the version gate is the writer's FIRST check — the version-skew defense that only
+  works if shape changes bump `SCHEMA_VERSION` (now a documented contract on the event class).
+
+**What would change them.** Reopen explicit transactions if a future framework upgrade provides a
+cleaner ambient transaction that the domain can introspect; keep the Duplicate outcome unless the
+writer gains outcomes the handler must act on for duplicates too.
+
+---
+
+## 2026-11-25T04:51Z — Critical review of the write path: fixes A1/A2/B1/B2/B3/B4/C1/C2/C4/D1/D2
+
+Owner asked for a critical review of `NormalizedHotelEventHandler` + `CanonicalHotelWriter`. Full
+table in `phase2-review.md` §16. Decisions, newest first:
+
+- **D2 — strict missing link**: a `NormalizedHotelEvent` without a preceding pull (no link row) is
+  now **terminal** (`MissingLink`) instead of silently onboarding a link with an empty
+  `raw_payload`. The pull guarantees the row exists, so this path is an anomaly. Cost accepted:
+  every dispatching test seeds a link row first.
+- **B1 — marker removed**: `TerminalIngestionFailureInterface` deleted (supersedes the 03:01Z
+  entry). R1 catches `\DomainException` — the PHP hierarchy IS the terminal taxonomy; a new domain
+  failure can no longer escape classification by forgetting a marker.
+- **B3 — `TerminalReason` enum**: terminal outcomes carry a machine-readable kind
+  (`invalid_data`, `missing_link`, `unsupported_schema`, `unknown_room_type`), persisted in
+  `ingestion_failures.failure_kind`, so ops group/alert on kinds instead of grepping reasons.
+  Kinds map from exception classes in the writer (instanceof) and from direct terminal returns.
+- **C1 — failure lifecycle**: `resolved_at` + `markResolved()` on every successful write (same
+  transaction). Scope decision: auto-resolve only — no console command (SQL listing documented).
+- **C2 — `failed` may hold terminal messages**: accepted as deliberate (the message is not done
+  until its failure record is durable); runbook in `phase2-review.md` §8.1 — replay is safe and
+  idempotent. Rejected: Envelope/RedeliveryStamp logging (churn not worth it yet).
+- **C4 — payload caps at the pull**: `IngestSupplier` caps description (10k) and photos (20, URL
+  ≤ 2048) with `payload_capped` warnings — the outbox/AMQP never carries oversized messages.
+  Writer-side guard unnecessary (TEXT/JSONB have no tight bounds).
+- **D1 — event slimming**: `rooms`/`amenities` removed from `NormalizedHotelEvent`; they stay in
+  the pull-side `NormalizedHotel` for the room-type phase.
+- **A1 — concurrent onboarding race fixed** with `findForUpdate()` (`SELECT … FOR UPDATE`); the
+  second worker serializes on the link row and merges via LWW. Known residual (accepted): FOR
+  UPDATE cannot lock a *missing* row — unreachable because the pull always writes the link first.
+- **A2 — schema bounds validated**: VOs + factory + writer identity guards turn "value too long"
+  DB errors into terminal data failures.
+- **B2 — schemaVersion gate**: unsupported versions are terminal (`UnsupportedSchema`).
+- **B4 — tripwire log** on the terminal-path gate skip (`terminal_already_recorded`).
+
+**What would change them.** Reopen D2 if a future feature dispatches events without a pull
+legitimately (then: synthesize a raw payload or relax to warn-and-onboard). Reopen C1's scope if
+ops demand a listing command. Reopen C2's logging if `failed`-queue forensics become a need.
+
+---
+
+## 2026-11-25T03:14Z — Terminal outcomes as values: CanonicalWriteResult replaces handler try/catch
+
+**Problem (owner-driven).** The marker-exception design still used exceptions as control flow for
+*expected* outcomes: the handler had to `catch (TerminalIngestionFailureInterface)` and relied on
+the R1 "throw before any write" convention to stay correct. That convention was documentation, not
+type enforcement.
+
+**Decided.** The writer now **returns** a `CanonicalWriteResult` (enum `WriteOutcome::Succeeded|Terminal`
++ optional `reason`) instead of throwing terminal exceptions. The terminal/transient classification
+is part of the return type (R4), and the boundary is the writer's try/catch shape — it only converts
+terminal failures inside its R1 transform phase, before any write. The handler has **no try/catch at
+all**: it consumes the result and records terminal outcomes (gate-guarded, exactly-once). Transient
+failures still throw and propagate to the retry strategy.
+
+- `TerminalIngestionFailureInterface` stays as the **Domain-internal** taxonomy: the factory/matchers
+  throw it, the writer converts it to a value in R1. Domain throws, Application converts — exceptions
+  for unexpected/construction failures, values for expected operation outcomes.
+- The "throw before any write" convention is now structural: the writer's only `catch` wraps the
+  read+construct block, so a terminal outcome is impossible after the first write by code shape.
+
+**Why it's stronger (rationale).** The handler can no longer forget to classify; a new terminal kind
+is a new `terminal()` production site in the writer or a new enum case, not a handler edit; future
+structured terminal data (error codes) drops into the result naturally; `write()` is now testable as
+pure "returns a value" without exception assertions.
+
+**Costs accepted.** Two idioms coexist (factory throws, writer returns); the writer call site (today
+only the handler) must handle the result.
+
+**What would change it.** If terminal outcomes ever need to carry *structured* payloads, add a
+`TerminalReason` enum to `CanonicalWriteResult` rather than returning to exceptions. Keep the marker
+unless the Domain stops throwing construction failures.
+
+---
+
+## 2026-11-25T03:01Z — Terminal-failure taxonomy: catch a marker interface, not each concrete exception
+
+**Problem (owner-flagged).** The handler caught `InvalidCanonicalHotelDataException` directly —
+every future terminal failure type (unknown room type, bad coordinates, supplier unknown) would
+require a new catch in the handler, or silently fall through to the retry path and land in
+`failed` as a "transient-looking" message that can never succeed.
+
+**Decided.** Introduce `TerminalIngestionFailureInterface` (Domain/Exception) — a taxonomy marker
+that `InvalidCanonicalHotelDataException` and `UnknownRoomTypeException` implement. The handler
+catches the marker only (R4: classify before catching — the taxonomy extends by implementing, not
+by touching the handler). The marker's docblock encodes the R1 structural contract: **terminal
+failures MUST be thrown before any write** — the handler swallows them and the middleware commits,
+so a post-write terminal throw would commit partial state silently.
+
+**Critical review of "what if the catch throws"** (also this entry): the two catch writes
+(gate + failure record) are inside the middleware transaction — a throw rolls both back, the
+transport retries the whole handler, and the terminal recording is idempotent via the gate.
+Consequence: a message whose failure-record write kept failing during an outage lands in `failed`
+after retries; a later replay records it once. Safe, and consistent with R3.
+
+**Regression found and fixed in the same change:** validation-first made the terminal path
+redeliverable (validation re-throws on every delivery) — `ingestion_failures` had no dedupe, so a
+redelivery after a committed terminal outcome would have INSERTED A DUPLICATE failure row. Fix:
+the catch now gate-guards the record — `if (!tryConsume(messageId)) return;` — the gate dedupes
+the failure record too, making terminal recording exactly-once. Proven by unit test
+(`testRedeliveryAfterCommittedTerminalOutcomeDoesNotDuplicateFailureRecord`) and by the
+functional `IngestionFailureTest` (double delivery → `ingestion_failures` stays 1).
+
+**What would change it.** A result-object design (writer returns `WriteResult` instead of throwing
+terminal exceptions) is the stronger alternative — revisit if terminal outcomes ever need to carry
+structured data or if post-write terminal checks become real; the marker survives until then.
+
+---
+
+## 2026-11-24T18:05Z — Domain-write discipline: four named rules replace phase-specific comments
+
+**Problem (owner-flagged).** The writer's "Phase 1 / Phase 2" comments were reactive descriptions
+of one method, not reusable knowledge; the two write branches sat at different abstraction levels
+(`upsertLww` vs raw `insert`+`attachCanonical`), hiding their symmetry.
+
+**Decided.** Two moves:
+
+1. **Extract the general rules** the code demonstrates and cite them by name:
+   - **R1 transform before you mutate** — terminal-failing work (parse/validate/map) before the
+     first write;
+   - **R2 one transaction = one atomic write unit** — only the writes inside the middleware;
+   - **R3 the dedupe gate commits only together with a final outcome** — success: gate+writes;
+     terminal: gate+failure-record; transient: gate rolls back;
+   - **R4 classify before catching** — terminal vs transient decided by the class thrown.
+   Documented with their production names (Bernhardt's functional core/imperative shell, Alexis
+   King's parse-don't-validate, Khorikov, Fowler's Unit of Work, outbox/inbox) in
+   `phase2-review.md` §15 "Domain-write discipline". The code cites R1–R4 instead of phase prose.
+2. **Symmetry for the write branches:** the onboard path became a private domain-named
+   `onboard()` operation (insert + attachCanonical composed in Application), so both branches read
+   as one operation each — `upsertLww` (existing) vs `onboard` (new). The invariant "a new golden
+   record is always created together with its supplier link" is now stated by the name, not left
+   implicit    in two raw calls. Cross-repository merge was rejected: the two writes belong to
+   different repository ports (hotels vs links); composition belongs in Application.
+   *(Refined 2026-11-24T18:30Z — owner follow-up): the branch is now an if/else on a domain
+   predicate `SupplierHotelLinkState::hasCanonical()` instead of an early return on a raw null
+   check; the mutual exclusivity of "apply" vs "onboard" is visible in the code shape, and the
+   predicate reads as domain language rather than persistence detail.*
+
+**What would change it.** A different DDD taste could prefer the matcher returning a `MatchResult`
+VO instead of the private method; revisit only if the matching logic itself moves into the writer's
+decision path (fuzzy v2).
+
+---
+
+## 2026-11-24T17:41Z — Validation-first: terminal-failure contract made structural, not order-dependent
+
+**Problem (owner-flagged).** The "what survives a terminal failure" contract was an accident of
+statement order inside `CanonicalHotelWriter`: the dedupe gate ran *before* the factory could throw
+`InvalidCanonicalHotelDataException`, so the inbox row happened to survive while nothing else had
+been written yet. Inserting any write between the gate and the validation would silently change
+the contract.
+
+**Decided.** Split the writer into two phases:
+- **Phase 1 — reads + pure construction** (`links.find` + `toHotel`): no writes, so a terminal
+  data failure throws before anything exists — nothing to half-commit by construction.
+- **Phase 2 — writes only** (gate + LWW upsert / onboard + link FK): runs inside the
+  `doctrine_transaction` middleware; any failure here is transient/DB and rolls the *whole*
+  transaction back (gate included), so a retry re-consumes.
+
+The handler's terminal-failure catch now writes the only two rows that must survive a terminal
+failure — the **dedupe gate + the failure record** — atomically with the middleware's transaction.
+The contract is now expressed by *which phase the code is in*, never by line order. Tests updated:
+`IngestionFailureTest` asserts `canonical=0, links=0, inbox=1, failures=1` (exactly the gate and
+the record survive).
+
+**Explicit transactions (Option B) remain tabled** — the owner will decide A vs B after reviewing
+this change. Under B this same split maps 1:1 onto an explicit `UnitOfWorkInterface` in the writer
+(+ the port moves to Shared), and the middleware is removed.
+
+**What would change it.** Nothing — terminal position for the ordering concern; A vs B is the only
+open fork.
+
+---
+
+## 2026-11-22T22:19Z — Owner validated differences #1 and #2; Q&A and command triggers recorded
+
+**Decided.** Owner confirmed "keep as is" for: (1) the event carrying normalized fields (not
+id-only) — the id-only alternative would leak supplier vocabulary into the consumer; (2)
+unrecoverable domain errors going to `ingestion_failures` (not the Messenger `failed` queue).
+The full Q&A (all 8 questions, incl. jitter/graceful-shutdown/dedupe/inbox) and a table of the
+three ingestion processes (`ingestion:pull` one-shot vs `ingestion:relay` resident vs
+`messenger:consume` resident — who triggers whom) are recorded in `owner-plan.md` for rereading.
+
+**What would change it.** Nothing this session — terminal positions for #1/#2. The id-only-event
+alternative and full-jitter remain open only as future production options.
+
+---
+
+## 2026-11-22T21:58Z — Owner's own plan (from the Symfony docs) validated against the implementation
+
+**Outcome.** The owner derived a plan from the Symfony Messenger docs; it matched the
+implementation ~90 % (pull lock, raw+outbox atomicity, DTO payload, 3 error classes, schema
+version, supervised consumers). Three deliberate differences were validated and explained:
+1. **Event carries normalized fields, not just ids** — `supplier_hotel_links` stores *raw*
+   supplier JSON, so an id-only event would force the consumer to re-parse supplier vocabulary,
+   breaking the single normalization point. (Alternative tabled: normalized columns on the link
+   table + id-only event — not chosen.)
+2. **Unrecoverable domain errors → `ingestion_failures`, not the failure transport** — the docs'
+   `UnrecoverableExceptionInterface` route mixes them with exhausted transients in `failed`
+   (unreplayable vs replayable becomes indistinguishable). Queue separation is the classification.
+3. **Inbox kept** — not load-bearing for the LWW hotel handler, but observable, cheap, and
+   non-negotiable for Phase 5 booking ("don't charge twice").
+
+**Decided this session.** Added worker hardening per the docs' production guidance:
+`--time-limit=3600 --memory-limit=256M` on the consumer (stateless worker + supervisor restart).
+Jitter stays at Symfony's default 0.1 (±10 %, *not* full jitter) — a custom full-jitter retry
+strategy is deferred until multi-consumer production.
+
+**What would change it.** Choosing the id-only-event alternative (normalized columns on
+`supplier_hotel_links`) would change §1 above; enabling full jitter changes Q5.
+
+---
+
+## 2026-11-22T15:27Z — Cleanup after Variant B + correctness fix
+
+**Fixed a real bug found during cleanup.** The `doctrine_transaction` middleware existed as an
+abstract service but was **never wired into the bus** — the canonical handler ran without a
+transaction and each raw-SQL statement auto-committed individually, so a crash between the inbox
+gate and the canonical write could diverge them. Fix: `messenger.bus.default.middleware:
+[doctrine_transaction]` + `CanonicalWriteAtomicityTest` (a mid-handler DB failure proves the full
+rollback; the test fails without the middleware).
+
+**Cleanup applied.** Removed `symfony/doctrine-messenger` (its transport is retired; the
+transaction middleware lives in `doctrine-bridge` and stays). Migration 006 drops the unused
+`messenger_messages` table. Verified live: pull → outbox → relay → RabbitMQ → worker → canonical
+(100/100), queue drained, `/health` 200.
+
+**What would change it.** Nothing — terminal position. (Revisit only if the Doctrine transport
+ever returns, e.g. the test env choosing it for broker-free runs.)
+
+---
+
+## 2026-11-22T15:16Z — Variant B implemented: RabbitMQ on the shared DB (broker swap)
+
+**Decided.** Implemented `rabbitmq-and-db-split-plan.md` §9 (Variant B): RabbitMQ transport on the
+**shared** `app-db`. Verified live end-to-end (pull → raw+outbox atomic → relay → `canonical` queue
+→ worker → canonical; 100/100 published; poison body → `poisoned_messages`, worker stays up).
+
+**What changed.** `symfony/amqp-messenger` + `ext-amqp` in the image; `rabbitmq:3-management`
+service; `outbox_messages` table (migration 005) + `OutboxRelay` + `ingestion:relay`; `IngestSupplier`
+appends to the outbox instead of dispatching (raw-at-pull + outbox in one transaction — the raw-at-
+pull decision **survives** because the DB is shared); AMQP transports (`canonical` work queue,
+`failed` DLQ) with `PoisonTolerantSerializer` unchanged; **new `aggregator-worker` container** runs
+the consumer (the relay occupies the ingestion container's resident slot — so containers became
+three, correcting §9's "stays two"); `when@test` uses `sync://` so tests need no broker/ext-amqp
+(the real AMQP path is verified live); `messenger_messages` is now unused (kept; drop later).
+
+**Why.** The user chose the middle path: broker features (queues/DLX, TTL delays, ops UI,
+throughput) without the DB split's reversals. All application machinery (inbox, LWW, quarantines,
+failures, limiter, locks) survived unchanged — that was the de-risking claim, and it held.
+
+**What would change it (triggers).** The DB-split triggers remain open (see 14:40Z entry): separate
+DBs / independent scaling → then §1–§7 of the plan apply on top (raw-in-event reversal, second EM,
+consumer move is already done).
+
+---
+
+## 2026-11-22T14:50Z — Broker swap and DB split are orthogonal; Variant B (RabbitMQ on the shared DB) tabled as the cheaper first step
+
+**Context.** Clarifying `rabbitmq-and-db-split-plan.md`: the broker change (Doctrine→RabbitMQ) and
+the storage change (shared→separate DBs) are independent axes. The full plan = both; **Variant B**
+= broker swap alone.
+
+**Key facts recorded.** Variant B costs ~2 days and requires only the outbox+relay + AMQP config
+(everything else — small event/raw-at-pull, writer, consumer container, one DB — survives). It
+buys broker features (queues/DLX, TTL delays, ops UI, throughput) but **not** independent
+runtime scaling — the shared DB remains the coupling point. The only cost unavoidable in either
+variant is the outbox+relay, because RabbitMQ is outside the DB transaction.
+
+**State.** Both variants tabled (§1–§7 full, §9 broker-only). The 14:40Z "keep Doctrine" decision
+stands until a variant is validated and a dated "decided: migrate" entry is written.
+
+**What would change it.** Validation of §5/§6/§9 → decide each axis separately (broker: features
+needed? storage: independent scaling needed?) → dated decision entry.
+
+---
+
+## 2026-11-22T14:45Z — RabbitMQ + DB split: plan drafted, decision pending validation
+
+**Context.** Re-evaluating the 14:40Z "keep Doctrine" decision by drafting the full migration plan
+(`rabbitmq-and-db-split-plan.md`): RabbitMQ transport + separate aggregator/ingestion databases.
+
+**State.** The plan exists, the tradeoffs are tabled (§5), five open decisions are named (§6).
+Nothing implemented. The 14:40Z decision stands until the tradeoffs are validated and the go is
+given.
+
+**What would change it.** Validation of §5/§6 → a dated "decided: migrate" entry, and the migration
+sequence (§4) becomes the task list.
+
+---
+
+## 2026-11-22T14:40Z — Keep the Doctrine queue; RabbitMQ deferred until a documented trigger fires
+
+**Context.** Frustration-driven re-evaluation after building the full ingestion pipeline (retries,
+poison quarantine, terminal-failure records): "do we need RabbitMQ for the future async jobs
+(payments, notifications, per-API rate limits)?"
+
+**Decided.** Stay on the Postgres Doctrine queue. Do **not** migrate to RabbitMQ now.
+
+**Why.**
+
+- Everything the future jobs need is already satisfiable on the Doctrine transport:
+  per-API isolation = `queue_name` per API + separate `messenger:consume` processes (bulkhead);
+  per-API retry backoff = per-transport `retry_strategy`; delays = `available_at`; dead-letter =
+  `failed` queue_name; per-API rate limits = pull-side/outbound limiter decorators (queue is not
+  involved in rate limiting at all).
+- RabbitMQ sits **outside the DB transaction**: it would force an outbox table + a relay process +
+  broker ops + a new failure mode (broker down), while removing *none* of the existing complexity —
+  inbox, last-write-wins, poison quarantine, and terminal-failure tables are transport-agnostic
+  application logic and would survive the swap unchanged.
+- Our scale (tens of thousands of hotels, demo booking volume) is far below the throughput where a
+  Postgres queue becomes the bottleneck.
+- Messenger abstracts the transport: the swap is config + a relay when the trigger fires, not a
+  rewrite.
+
+**What would change it (triggers).** Reopen if any of these becomes true:
+
+1. The runtimes get **separate databases** (the shared `app-db` assumption that makes
+   Postgres-as-queue viable breaks — see the build-plan transport note).
+2. **Throughput**: sustained queue throughput that outruns a single Postgres instance (millions of
+   messages/hour), or queue polling visibly loads the DB.
+3. **Independent scaling** of producers/consumers with per-service ownership.
+4. A broker feature we genuinely need and cannot fake: per-message TTL delay queues without
+   polling, priorities, routing keys, or federation. (None needed through Phase 5.)
+
+---
+
+## 2026-11-22 — Terminal failures: two durable tables, never the Messenger `failed` queue
+
+**Decided.** Domain/data failures (`InvalidCanonicalHotelDataException`) → `ingestion_failures` (reason + ids);
+undecodable bodies → `poisoned_messages` (raw body + headers + reason). The Messenger `failed`
+queue receives **only** transient failures that exhausted retries.
+
+**Why.** The queue separation *is* the recoverable/unrecoverable classification: everything in
+`failed` is transient by construction, so `messenger:failed:retry` can never touch a terminal
+failure — no `UnrecoverableExceptionInterface` markers, no error stamps, no replay guards needed.
+(That heavier machinery would only be needed if terminal failures had to share the `failed` queue.)
+
+**What would change it.** A requirement that terminal failures be *replayable* from the same queue
+as transient ones.
+
+## 2026-11-22 — Poison bodies: decode failures are quarantined, never crash the worker
+
+**Decided.** `PoisonTolerantSerializer` (decorating the signing serializer) catches
+`MessageDecodingFailedException`, records the raw body in `poisoned_messages`, logs, and substitutes
+a no-op `PoisonMessage` so the worker acks and keeps looping.
+
+**Why.** The default Symfony behavior (reject + re-throw) crashes `messenger:consume` once per
+poisoned row — 1000 bad rows = 1000 restarts. A decode failure is terminal: you can't replay a body
+you can't decode, so a durable quarantine (not the retry machinery) is the right fate.
+
+**What would change it.** A need to *automatically* recover poisoned rows (impossible — the body is
+undecodable by definition).
+
+## 2026-11-22 — `supplier_room_type_links`: permanent, declarative, never fuzzy
+
+**Decided.** Room types are **declared by the supplier before integration** and persisted in
+`supplier_room_type_links` (permanent table). `RoomTypeMatcher` is a deterministic lookup over that
+vocabulary. No fuzzy matching for room types, ever; fuzzy remains scoped to hotel identity (v2).
+
+**Why.** Room types are a fixed vocabulary agreed upfront — a classification problem that needs a
+lookup table, not a matching pipeline. Contrast with `supplier_hotel_links` (the permanent
+provenance bridge: raw snapshots + `is_locked` + fuzzy-ready seams).
+
+**What would change it.** A supplier that cannot provide a vocabulary upfront (would require an
+offline mapping/classification job — a different subsystem).
+
+## 2026-11-22 — Rate limiter and pull lock: shared Redis from day one
+
+**Decided.** `symfony/rate-limiter` + `symfony/lock` with `RedisStore` for the per-supplier pull
+throttle (`rate_limit:s1|s2|s3`) and the per-supplier pull lock (`pull:{code}`). Not "local until we
+scale".
+
+**Why.** Shared state is the default answer (notes 03-step 5); it removes the "local is fine as long
+as…" conditional entirely. Costs one Redis round-trip per page; Redis is core infra here anyway
+(Phase 3 cache, Phase 5 idempotency). Future breakers use the same pattern.
+
+**What would change it.** Nothing — this is the terminal position.
+
+## 2026-11-22 — Raw snapshot at pull time; small signed event on the queue
+
+**Decided.** Stage A writes `supplier_hotel_links.raw_payload` **and** dispatches a small
+`NormalizedHotelEvent` in one transaction (Doctrine transport = the outbox). The event carries
+normalized fields only, never raw JSON, never secrets.
+
+**Why.** Small messages (notes 04-step 10); raw stored once; `raw_payload` doubles as the
+re-ingestion diff source; matches the build-plan transport note.
+
+**What would change it.** Nothing — this is the terminal position.
+
+## 2026-11-22 — Single `ingestion` queue (bulkhead justified, not violated)
+
+**Decided.** All three suppliers share one `ingestion` transport and one consumer pool.
+
+**Why.** The bulkhead rule exists because consumers that make partner HTTP block each other. Our
+Stage B is DB-only — no partner calls at consume time — so one homogeneous queue is correct;
+partner isolation lives entirely on the pull side. If Stage B ever calls a supplier, split transports
+per supplier (shape documented in `phase2-review-findings.md` §7.1).
+
+**What would change it.** Stage B gaining outbound HTTP (should not happen — canonical write is
+local).
+
+## 2026-11-21 — Symfony 7.4 (not 7.2), one codebase, two runtimes, in-process gateway
+
+**Decided.** Symfony **7.4 LTS** (7.2 was EOL/blocked by Composer security advisories); one Symfony
+modular monolith in `app/` with two runtimes (FrankenPHP web + `messenger:consume` worker); the
+gateway folded in as in-process ports (`SupplierClient`/`CancellationClient`, narrow per-operation
+ports defined in Phase 4/5); DDD + Hexagonal + Clean layering (API/Application/Domain/Infrastructure,
+API-inside-feature variant).
+
+**Why.** 7.2 is not an LTS and was capped at an advisory-flagged version; two runtimes share
+`app-db` so Postgres-as-queue is viable; in-process gateway avoids a needless hop and stays
+extractable behind ports.
+
+**What would change it.** Independent scaling of the gateway (extract it behind the ports), or a
+requirement that the two runtimes own separate DBs.

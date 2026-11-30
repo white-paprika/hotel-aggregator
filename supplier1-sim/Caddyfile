@@ -1,0 +1,15 @@
+{
+	frankenphp
+	# Exactly one worker. Offers, bookings, idempotency, and rate limits live in
+	# this process. Raising `num` splits that state and breaks the contract.
+}
+
+:8080 {
+	root * /app/public
+	php_server {
+		worker {
+			file /app/public/index.php
+			num 1
+		}
+	}
+}
