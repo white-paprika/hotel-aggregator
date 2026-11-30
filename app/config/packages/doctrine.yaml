@@ -1,0 +1,52 @@
+doctrine:
+    dbal:
+        url: '%env(resolve:DATABASE_URL)%'
+        server_version: '16'
+        types:
+            jsonb: App\CatalogFeature\Infrastructure\Persistence\Doctrine\Type\JsonbType
+    orm:
+        auto_generate_proxy_classes: true
+        enable_lazy_ghost_objects: true
+        naming_strategy: doctrine.orm.naming_strategy.underscore_number_aware
+        auto_mapping: false
+        controller_resolver:
+            auto_mapping: false
+        mappings:
+            catalog:
+                type: attribute
+                is_bundle: false
+                dir: '%kernel.project_dir%/src/CatalogFeature/Infrastructure/Persistence/Doctrine/Entity'
+                prefix: 'App\CatalogFeature\Infrastructure\Persistence\Doctrine\Entity'
+                alias: Catalog
+            ingestion:
+                type: attribute
+                is_bundle: false
+                dir: '%kernel.project_dir%/src/IngestionFeature/Infrastructure/Persistence/Doctrine/Entity'
+                prefix: 'App\IngestionFeature\Infrastructure\Persistence\Doctrine\Entity'
+                alias: Ingestion
+            shared:
+                type: attribute
+                is_bundle: false
+                dir: '%kernel.project_dir%/src/Shared/Infrastructure/Persistence/Doctrine/Entity'
+                prefix: 'App\Shared\Infrastructure\Persistence\Doctrine\Entity'
+                alias: Shared
+
+when@prod:
+    doctrine:
+        orm:
+            auto_generate_proxy_classes: false
+            proxy_dir: '%kernel.build_dir%/doctrine/orm/Proxies'
+            query_cache_driver:
+                type: pool
+                pool: doctrine.system_cache_pool
+            result_cache_driver:
+                type: pool
+                pool: doctrine.result_cache_pool
+
+    framework:
+        cache:
+            pools:
+                doctrine.result_cache_pool:
+                    adapter: cache.app
+                doctrine.system_cache_pool:
+                    adapter: cache.system

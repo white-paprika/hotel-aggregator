@@ -1,0 +1,12 @@
+{
+	frankenphp
+}
+
+:80 {
+	root * /app/public
+	php_server {
+		worker {
+			file /app/public/index.php
+		}
+	}
+}

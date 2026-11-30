@@ -1,0 +1,27 @@
+framework:
+    http_client:
+        scoped_clients:
+            s1.client:
+                base_uri: '%env(SUPPLIER1_BASE_URL)%'
+                headers:
+                    Authorization: 'Bearer %env(SUPPLIER1_TOKEN)%'
+                    Accept: 'application/x-ndjson'
+                timeout: 10
+                max_duration: 60
+                max_redirects: 0
+            s2.client:
+                base_uri: '%env(SUPPLIER2_BASE_URL)%'
+                headers:
+                    Authorization: 'Bearer %env(SUPPLIER2_TOKEN)%'
+                    Accept: 'application/xml'
+                timeout: 10
+                max_duration: 300
+                max_redirects: 0
+            s3.client:
+                base_uri: '%env(SUPPLIER3_BASE_URL)%'
+                headers:
+                    Authorization: 'Bearer %env(SUPPLIER3_TOKEN)%'
+                    Accept: 'application/json'
+                timeout: 10
+                max_duration: 60
+                max_redirects: 0

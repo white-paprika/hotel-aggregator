@@ -1,0 +1,28 @@
+framework:
+    cache:
+        # Unique name of your app: used to compute stable namespaces for cache keys.
+        #prefix_seed: your_vendor_name/app_name
+
+        # The "app" cache stores to the filesystem by default.
+        # The data in this cache should persist between deploys.
+        # Other options include:
+
+        # Redis
+        #app: cache.adapter.redis
+        #default_redis_provider: redis://localhost
+
+        # APCu (not recommended with heavy random-write workloads as memory fragmentation can cause perf issues)
+        #app: cache.adapter.apcu
+
+        pools:
+            # Shared rate-limiter state (per-supplier token buckets) lives in
+            # Redis, not in a single process (notes 03-step 5).
+            cache.rate_limiter:
+                adapter: cache.adapter.redis
+                provider: '%env(REDIS_URL)%'
+
+            # The per-supplier pull frontier (resume cursors) — must survive
+            # between scheduled pull runs.
+            cache.pull_cursors:
+                adapter: cache.adapter.redis
+                provider: '%env(REDIS_URL)%'

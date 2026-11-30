@@ -1,0 +1,171 @@
+# yaml-language-server: $schema=../vendor/symfony/dependency-injection/Loader/schema/services.schema.json
+
+parameters:
+    app_role_default: web
+
+services:
+    _defaults:
+        autowire: true
+        autoconfigure: true
+
+    App\:
+        resource: '../src/'
+        exclude:
+            - '../src/Kernel.php'
+            - '../src/CatalogFeature/Domain/Entity/'
+            - '../src/CatalogFeature/Domain/ValueObject/'
+
+    # ---- Ports (hexagonal seams) -----------------------------------------
+    App\Shared\Infrastructure\Http\JsonProblemSubscriber:
+        arguments:
+            $environment: '%kernel.environment%'
+
+    App\Shared\Infrastructure\Messenger\PoisonTolerantSerializer:
+        arguments:
+            $inner: '@messenger.default_serializer'
+            $logger: '@monolog.logger.integration'
+            $quarantine: '@App\Shared\Infrastructure\Messenger\PoisonedMessageQuarantine'
+
+    # ---- Health: role-filtered check registry -----------------------------
+    App\Shared\Infrastructure\Health\HealthCheckRegistry:
+        arguments:
+            $checks: !tagged_iterator { tag: 'health.check' }
+            $appRole: '%env(default:app_role_default:APP_ROLE)%'
+
+    App\CatalogFeature\API\Service\HotelCatalogInterface:
+        alias: App\CatalogFeature\Application\ApiService\HotelCatalogService
+
+    App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface:
+        alias: App\CatalogFeature\Infrastructure\Repository\DoctrineCanonicalHotelRepository
+
+    App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface:
+        alias: App\CatalogFeature\Infrastructure\Repository\DoctrineSupplierHotelLinkRepository
+
+    App\CatalogFeature\Domain\Repository\SupplierRoomTypeLinkRepositoryInterface:
+        alias: App\CatalogFeature\Infrastructure\Repository\DoctrineSupplierRoomTypeLinkRepository
+
+    App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface:
+        alias: App\CatalogFeature\Infrastructure\Repository\DoctrineIngestionInboxRepository
+
+    App\CatalogFeature\Domain\Repository\IngestionFailureRepositoryInterface:
+        alias: App\CatalogFeature\Infrastructure\Repository\DoctrineIngestionFailureRepository
+
+    App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface:
+        alias: App\IngestionFeature\Infrastructure\Repository\DoctrineOutboxRepository
+
+    App\Shared\Domain\Repository\UnitOfWorkInterface:
+        alias: App\Shared\Infrastructure\Persistence\Doctrine\DoctrineUnitOfWork
+
+    App\Shared\Infrastructure\Metrics\LoggingCounter:
+        arguments:
+            $integrationLogger: '@monolog.logger.integration'
+
+    App\Shared\Domain\Port\CounterInterface:
+        alias: App\Shared\Infrastructure\Metrics\LoggingCounter
+
+    App\CatalogFeature\Domain\Port\HotelMatcher:
+        alias: App\CatalogFeature\Infrastructure\Matcher\DeterministicHotelMatcher
+
+    App\CatalogFeature\Domain\Port\RoomTypeMatcher:
+        alias: App\CatalogFeature\Infrastructure\Matcher\DeclaredVocabularyRoomTypeMatcher
+
+    # ---- Services with explicit named-service / collection wiring -------------
+    App\CatalogFeature\Application\MessageHandler\NormalizedHotelEventHandler:
+        arguments:
+            $integrationLogger: '@monolog.logger.integration'
+
+    App\IngestionFeature\Infrastructure\Messenger\Outbox\OutboxPayloadDecoder:
+        arguments:
+            $maxPayloadBytes: '%env(int:RELAY_MAX_PAYLOAD_BYTES)%'
+
+    App\IngestionFeature\Infrastructure\Messenger\Outbox\OutboxMessagePublisher:
+        arguments:
+            $sender: '@messenger.transport.ingestion'
+            $integrationLogger: '@monolog.logger.integration'
+
+    App\IngestionFeature\Infrastructure\Messenger\Outbox\DrainMetrics:
+        arguments:
+            $integrationLogger: '@monolog.logger.integration'
+
+    App\IngestionFeature\Infrastructure\Messenger\Outbox\OutboxRelay:
+        arguments:
+            $integrationLogger: '@monolog.logger.integration'
+            $claimExpirySeconds: '%env(int:RELAY_CLAIM_EXPIRY_SECONDS)%'
+            $renewalIntervalSeconds: '%env(float:RELAY_RENEWAL_INTERVAL_SECONDS)%'
+
+    App\IngestionFeature\Application\Command\IngestionRelayCommand:
+        arguments:
+            $batchSize: '%env(int:RELAY_BATCH_SIZE)%'
+            $claimExpirySeconds: '%env(int:RELAY_CLAIM_EXPIRY_SECONDS)%'
+            $renewalIntervalSeconds: '%env(float:RELAY_RENEWAL_INTERVAL_SECONDS)%'
+            $connectTimeoutSeconds: '%env(int:MESSENGER_CONNECT_TIMEOUT)%'
+            $writeTimeoutSeconds: '%env(int:MESSENGER_WRITE_TIMEOUT)%'
+            $maxMemoryBytes: '%env(int:RELAY_MAX_MEMORY_BYTES)%'
+
+    App\IngestionFeature\Application\SupplierCatalogSources:
+        arguments:
+            $sources: !tagged_locator { tag: 'ingestion.catalog_source', index_by: 'key' }
+
+    App\IngestionFeature\Application\IngestSupplier:
+        arguments:
+            $integrationLogger: '@monolog.logger.integration'
+
+    App\CatalogFeature\Application\CanonicalHotelWriter:
+        arguments:
+            $integrationLogger: '@monolog.logger.integration'
+
+    App\IngestionFeature\Infrastructure\Repository\RedisSupplierPullCursorStore:
+        arguments:
+            $cache: '@cache.pull_cursors'
+
+    App\IngestionFeature\Domain\Repository\SupplierPullCursorStoreInterface:
+        alias: App\IngestionFeature\Infrastructure\Repository\RedisSupplierPullCursorStore
+
+    # ---- Ingestion: raw adapter + rate-limit decorator per supplier ----------
+    ingestion.source.s1:
+        class: App\IngestionFeature\Infrastructure\Adapter\Supplier1JsonlAdapter
+        arguments:
+            $client: '@s1.client'
+            $integrationLogger: '@monolog.logger.integration'
+
+    ingestion.source.s2:
+        class: App\IngestionFeature\Infrastructure\Adapter\Supplier2XmlAdapter
+        arguments:
+            $client: '@s2.client'
+            $integrationLogger: '@monolog.logger.integration'
+
+    ingestion.source.s3:
+        class: App\IngestionFeature\Infrastructure\Adapter\Supplier3ScrollAdapter
+        arguments:
+            $client: '@s3.client'
+            $integrationLogger: '@monolog.logger.integration'
+
+    ingestion.source.s1.limited:
+        class: App\IngestionFeature\Infrastructure\RateLimiter\SupplierRateLimitDecorator
+        arguments:
+            $inner: '@ingestion.source.s1'
+            $limiterFactory: '@limiter.s1_catalog'
+            $supplierCode: 's1'
+            $integrationLogger: '@monolog.logger.integration'
+        tags:
+            - { name: 'ingestion.catalog_source', key: 's1' }
+
+    ingestion.source.s2.limited:
+        class: App\IngestionFeature\Infrastructure\RateLimiter\SupplierRateLimitDecorator
+        arguments:
+            $inner: '@ingestion.source.s2'
+            $limiterFactory: '@limiter.s2_catalog'
+            $supplierCode: 's2'
+            $integrationLogger: '@monolog.logger.integration'
+        tags:
+            - { name: 'ingestion.catalog_source', key: 's2' }
+
+    ingestion.source.s3.limited:
+        class: App\IngestionFeature\Infrastructure\RateLimiter\SupplierRateLimitDecorator
+        arguments:
+            $inner: '@ingestion.source.s3'
+            $limiterFactory: '@limiter.s3_catalog'
+            $supplierCode: 's3'
+            $integrationLogger: '@monolog.logger.integration'
+        tags:
+            - { name: 'ingestion.catalog_source', key: 's3' }
