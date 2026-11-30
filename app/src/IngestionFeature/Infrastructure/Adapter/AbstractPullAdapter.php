@@ -22,9 +22,13 @@ abstract class AbstractPullAdapter
 
         if ($status === 429) {
             $retryAfter = 0;
-            foreach ($response->getInfo('response_headers') as $header) {
-                if (stripos($header, 'retry-after:') === 0) {
-                    $retryAfter = (int) trim(substr($header, \strlen('retry-after:')));
+            $headers = $response->getInfo('response_headers');
+
+            if (is_array($headers)) {
+                foreach ($headers as $header) {
+                    if (is_string($header) && stripos($header, 'retry-after:') === 0) {
+                        $retryAfter = (int) trim(substr($header, \strlen('retry-after:')));
+                    }
                 }
             }
 
@@ -72,6 +76,8 @@ abstract class AbstractPullAdapter
 
     /**
      * @param array<string, mixed> $data
+     *
+     * @return array<string, mixed>
      */
     protected function requireArray(array $data, string $key, string $supplierCode): array
     {
@@ -81,7 +87,71 @@ abstract class AbstractPullAdapter
             throw new SupplierPullFailedException($supplierCode, sprintf('missing required field "%s"', $key));
         }
 
-        return $value;
+        $object = [];
+        foreach ($value as $nestedKey => $item) {
+            if (is_string($nestedKey)) {
+                $object[$nestedKey] = $item;
+            }
+        }
+
+        return $object;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     *
+     * @return list<array<string, mixed>>
+     */
+    protected function requireListOfObjects(array $data, string $key, string $supplierCode): array
+    {
+        $value = $data[$key] ?? null;
+
+        if (!is_array($value) || !array_is_list($value)) {
+            throw new SupplierPullFailedException($supplierCode, sprintf('field "%s" must be a list of objects', $key));
+        }
+
+        $items = [];
+        foreach ($value as $item) {
+            if (!is_array($item)) {
+                throw new SupplierPullFailedException($supplierCode, sprintf('field "%s" must be a list of objects', $key));
+            }
+
+            $object = [];
+            foreach ($item as $nestedKey => $nestedValue) {
+                if (is_string($nestedKey)) {
+                    $object[$nestedKey] = $nestedValue;
+                }
+            }
+
+            $items[] = $object;
+        }
+
+        return $items;
+    }
+
+    /**
+     * The trusted boundary between the untyped HTTP body (json_decode/toArray
+     * return mixed) and the typed adapter code: validates that the value is an
+     * object with string keys before it flows into normalize().
+     *
+     * @return array<string, mixed>
+     */
+    protected static function asObject(mixed $value, string $supplierCode, string $what): array
+    {
+        if (!is_array($value)) {
+            throw new SupplierPullFailedException($supplierCode, sprintf('%s is not an object', $what));
+        }
+
+        $object = [];
+        foreach ($value as $key => $item) {
+            if (!is_string($key)) {
+                throw new SupplierPullFailedException($supplierCode, sprintf('%s has non-string keys', $what));
+            }
+
+            $object[$key] = $item;
+        }
+
+        return $object;
     }
 
     /**

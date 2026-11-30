@@ -42,7 +42,11 @@ final class IngestionPullCommand extends Command
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $supplierCode = (string) $input->getArgument('supplier');
+        $supplierCode = $input->getArgument('supplier');
+
+        if (!is_string($supplierCode) || $supplierCode === '') {
+            throw new \InvalidArgumentException('Supplier code must be a non-empty string.');
+        }
 
         $lock = $this->lockFactory->createLock('pull:' . $supplierCode, self::PULL_LOCK_TTL_SECONDS);
         if (!$lock->acquire()) {

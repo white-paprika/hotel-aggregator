@@ -37,7 +37,7 @@ final class Supplier3ScrollAdapter extends AbstractPullAdapter implements \App\I
             $this->guardResponse($response, self::SUPPLIER, '/api/hotels');
 
             try {
-                $body = $response->toArray(false);
+                $body = self::asObject($response->toArray(false), self::SUPPLIER, 'scroll page');
             } catch (\JsonException) {
                 throw new SupplierPullFailedException(self::SUPPLIER, 'malformed scroll page (not JSON)');
             }
@@ -53,7 +53,7 @@ final class Supplier3ScrollAdapter extends AbstractPullAdapter implements \App\I
                 }
 
                 try {
-                    $page[] = $this->normalize($hotel);
+                    $page[] = $this->normalize(self::asObject($hotel, self::SUPPLIER, 'scroll hotel record'));
                 } catch (\Throwable $e) {
                     $this->integrationLogger->warning('invalid hotel record skipped', [
                         'supplier_id' => self::SUPPLIER,
@@ -63,12 +63,13 @@ final class Supplier3ScrollAdapter extends AbstractPullAdapter implements \App\I
             }
 
             $next = $body['next_cursor'] ?? null;
+            $next = is_string($next) && $next !== '' ? $next : null;
 
             if ($page !== []) {
-                yield new PullPage($page, ($next === '' ? null : $next));
+                yield new PullPage($page, $next);
             }
 
-            if ($next === null || $next === '') {
+            if ($next === null) {
                 break;
             }
 
@@ -80,7 +81,7 @@ final class Supplier3ScrollAdapter extends AbstractPullAdapter implements \App\I
                 break;
             }
 
-            $cursor = (string) $next;
+            $cursor = $next;
         }
     }
 
@@ -105,7 +106,7 @@ final class Supplier3ScrollAdapter extends AbstractPullAdapter implements \App\I
             checkOutTime: null,
             photos: [],
             amenities: [],
-            rooms: $this->requireArray($data, 'rooms', self::SUPPLIER),
+            rooms: $this->requireListOfObjects($data, 'rooms', self::SUPPLIER),
             updatedAt: $this->parseUpdatedAt($this->requireString($data, 'updated_at', self::SUPPLIER)),
             rawPayload: $data,
         );

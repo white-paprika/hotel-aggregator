@@ -25,6 +25,9 @@ use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 #[AsMessageHandler]
 final class NormalizedHotelEventHandler
 {
+    /**
+     * @param UnitOfWorkInterface<bool> $unitOfWork
+     */
     public function __construct(
         private readonly CanonicalHotelWriter $writer,
         private readonly IngestionInboxRepositoryInterface $ingestionInboxRepository,
@@ -60,7 +63,7 @@ final class NormalizedHotelEventHandler
         return match ($result->outcome) {
             WriteOutcome::Succeeded => 'ingestion.write.succeeded',
             WriteOutcome::Duplicate => 'ingestion.write.duplicate',
-            WriteOutcome::Terminal => 'ingestion.write.terminal.' . $result->kind->value,
+            WriteOutcome::Terminal => 'ingestion.write.terminal.' . $result->terminalKind()->value,
         };
     }
 
@@ -82,7 +85,7 @@ final class NormalizedHotelEventHandler
                 $event->messageId,
                 $event->supplierCode,
                 $event->supplierHotelId,
-                $result->kind,
+                $result->terminalKind(),
                 $result->reason ?? '',
             );
 
@@ -96,7 +99,7 @@ final class NormalizedHotelEventHandler
                 'supplier_id' => $event->supplierCode,
                 'supplier_hotel_id' => $event->supplierHotelId,
                 'message_id' => $event->messageId,
-                'outcome' => $result->kind->value,
+                'outcome' => $result->terminalKind()->value,
                 'reason' => $result->reason,
             ]);
         } else {

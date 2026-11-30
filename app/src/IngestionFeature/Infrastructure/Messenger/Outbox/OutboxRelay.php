@@ -29,6 +29,9 @@ use Psr\Log\LoggerInterface;
  */
 final class OutboxRelay
 {
+    /**
+     * @param UnitOfWorkInterface<ClaimedBatch> $unitOfWork
+     */
     public function __construct(
         private readonly UnitOfWorkInterface       $unitOfWork,
         private readonly OutboxRepositoryInterface $outboxRepository,
@@ -55,7 +58,7 @@ final class OutboxRelay
                 'reason' => $batch->failureReason,
             ]);
 
-            return DrainResult::failure($batch->failureReason);
+            return DrainResult::failure($batch->failureReason ?? 'drain failed');
         }
 
         return DrainResult::of($batch->claimed, $batch->sent, $batch->dropped, $batch->failed);

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\IngestionFeature\Infrastructure\Adapter;
 
 use App\IngestionFeature\API\Service\PullPage;
+use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
@@ -47,10 +48,12 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements \App\In
                     continue;
                 }
 
-                $data = json_decode($line, true);
-                if (!is_array($data)) {
+                try {
+                    $data = self::asObject(json_decode($line, true), self::SUPPLIER, 'jsonl line');
+                } catch (SupplierPullFailedException $e) {
                     $this->integrationLogger->warning('malformed jsonl line skipped', [
                         'supplier_id' => self::SUPPLIER,
+                        'reason' => $e->getMessage(),
                     ]);
                     continue;
                 }
@@ -109,7 +112,7 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements \App\In
             checkOutTime: $this->optionalString($data, 'check_out_time'),
             photos: $this->listOfStrings($data, 'photos'),
             amenities: $this->listOfStrings($data, 'amenities'),
-            rooms: $this->requireArray($data, 'rooms', self::SUPPLIER),
+            rooms: $this->requireListOfObjects($data, 'rooms', self::SUPPLIER),
             updatedAt: $this->parseUpdatedAt($this->requireString($data, 'updated_at', self::SUPPLIER)),
             rawPayload: $data,
         );

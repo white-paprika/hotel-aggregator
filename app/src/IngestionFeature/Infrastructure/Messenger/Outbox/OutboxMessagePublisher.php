@@ -39,8 +39,20 @@ final class OutboxMessagePublisher
             return PublishOutcome::Dropped;
         }
 
+        $message = $decoded->message;
+        if ($message === null) {
+            // Decode verdicts are exclusive: a non-corrupt result always carries a message.
+            $this->integrationLogger->error('Outbox payload dropped', [
+                'outcome' => 'invalid_outbox_payload',
+                'outbox_id' => $item->id,
+                'problem' => 'missing_event',
+            ]);
+
+            return PublishOutcome::Dropped;
+        }
+
         try {
-            $this->sender->send(new Envelope($decoded->message));
+            $this->sender->send(new Envelope($message));
         } catch (\Throwable $e) {
             $this->integrationLogger->error('Relay publish failed; row stays claimed', [
                 'outbox_id' => $item->id,

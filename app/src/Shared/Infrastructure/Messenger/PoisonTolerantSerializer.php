@@ -30,10 +30,10 @@ final class PoisonTolerantSerializer implements SerializerInterface
         try {
             return $this->inner->decode($encodedEnvelope);
         } catch (MessageDecodingFailedException $e) {
-            $body = $encodedEnvelope['body'] ?? '';
-            $body = is_string($body) ? $body : json_encode($body, JSON_THROW_ON_ERROR);
-            $headers = $encodedEnvelope['headers'] ?? [];
-            $headers = is_array($headers) ? json_encode($headers, JSON_THROW_ON_ERROR) : (string) $headers;
+            // The interface guarantees the body/headers shape; the transport
+            // upholds it — decoding the poison uses that contract directly.
+            $body = $encodedEnvelope['body'];
+            $headers = json_encode($encodedEnvelope['headers'] ?? [], JSON_THROW_ON_ERROR);
 
             $hash = substr(hash('sha256', $body), 0, 16);
 

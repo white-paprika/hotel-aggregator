@@ -109,7 +109,7 @@ final class Supplier2XmlAdapter extends AbstractPullAdapter implements \App\Inge
             checkOutTime: null,
             photos: [],
             amenities: [],
-            rooms: $this->requireArray($data, 'rooms', self::SUPPLIER),
+            rooms: $this->requireListOfObjects($data, 'rooms', self::SUPPLIER),
             updatedAt: $this->parseUpdatedAt($this->requireString($data, 'updated_at', self::SUPPLIER)),
             rawPayload: $data,
         );

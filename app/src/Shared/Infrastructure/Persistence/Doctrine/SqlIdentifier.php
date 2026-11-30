@@ -23,7 +23,8 @@ final class SqlIdentifier
     }
 
     /**
-     * @param list<string> $columns
+     * @param array<mixed> $columns — declared mixed deliberately: the guard exists
+     *                              precisely because a caller might pass anything
      *
      * @throws \LogicException when any column is not a plain SQL identifier
      */

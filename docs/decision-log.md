@@ -30,17 +30,32 @@ functional test proves inertness end-to-end instead of by inspection.
 search sorting/filtering) — allowed only via a whitelist map in code, still through
 `SqlIdentifier`. See also the two deferred triggers below.
 
-## 2026-11-30 — Deferred trigger: PHPStan level 9 + banned DBAL calls (L2)
+## 2026-11-30 — PHPStan level 9 + disallowed DBAL calls (L2, done)
 
-**Decided.** NOT adding PHPStan yet. When added: level 9 + `spaze/phpstan-disallowed-calls`
-forbidding `Connection::exec()`, `query()`, `prepare()`, `quote()` — the DBAL APIs that bypass
-parameter binding — so new raw SQL cannot regress the policy above.
+**Decided.** PHPStan (level 9) is now the static gate: `composer phpstan` analyses `src/`
+with zero errors, and `composer test` runs it before the unit suite. The
+`spaze/phpstan-disallowed-calls` extension bans `Connection::prepare()` and
+`Connection::quote()` (DBAL 4 already removed `exec()`/`query()`, so parameter
+binding can't even be bypassed through those). A GitHub Actions workflow
+(`static-analysis.yml`) runs phpstan + the unit suite on every push.
 
-**Why deferred.** Zero static-analysis culture in the codebase today; the policy + guard + proof
-tests cover the current 16 call sites.
+**What level 9 changed (real fixes, not suppressions):**
+- Found a real bug: `Supplier1JsonlAdapter` threw `SupplierPullFailedException`
+  without importing it — the class resolved to a nonexistent Adapter-namespace
+  FQCN, so an invalid `updated_at` produced a fatal that the `catch (\Throwable)`
+  silently swallowed as "invalid record skipped".
+- `UnitOfWorkInterface::transactional()` is now generic (`@template T`), so the
+  writer/handler/relay/ingest callers get their real return types.
+- JSON/HTTP decode is narrowed at the boundary (`asObject`, `requireListOfObjects`)
+  instead of casting `mixed` downstream; DBAL result rows are shape-guarded
+  before use; `CanonicalWriteResult::terminalKind()` makes the kind-non-null
+  invariant explicit; the serializer trusts the transport contract it decorates.
+- One scoped, commented `ignoreErrors` for `property.unusedType` on Doctrine
+  entities (generated ids + timestamps written by raw SQL) — framework
+  hydration is outside the analysed code; everything else is level-9 clean.
 
-**Reopen when.** Any new raw-SQL module lands; Phase 3 search queries arrive; or a second
-developer joins (tooling ROI crosses the line).
+**What would change it.** Any new raw-SQL module or a DI-bootstrap change that
+needs a `bootstrapFiles` hook — the gate must stay green in CI.
 
 ## 2026-11-30 — Deferred trigger: split DB roles (migration owner vs runtime DML) (L4)
 

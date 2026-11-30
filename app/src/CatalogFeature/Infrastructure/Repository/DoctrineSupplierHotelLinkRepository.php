@@ -86,12 +86,27 @@ final class DoctrineSupplierHotelLinkRepository implements SupplierHotelLinkRepo
             return null;
         }
 
+        $canonicalId = $row['canonical_hotel_id'] ?? null;
+        $matchMethod = $row['match_method'] ?? null;
+        $confidence = $row['confidence_score'] ?? null;
+        $isLocked = $row['is_locked'] ?? null;
+        $rawPayload = $row['raw_payload'] ?? null;
+
+        if (
+            ($canonicalId !== null && !is_int($canonicalId) && !(is_string($canonicalId) && preg_match('/^-?\d+$/', $canonicalId) === 1))
+            || !is_string($matchMethod)
+            || !is_string($confidence)
+            || !is_bool($isLocked)
+        ) {
+            throw new \LogicException('supplier_hotel_links returned an unexpected row shape.');
+        }
+
         return new SupplierHotelLinkState(
-            $row['canonical_hotel_id'] !== null ? (int) $row['canonical_hotel_id'] : null,
-            $this->decodeJson($row['raw_payload']),
-            (string) $row['match_method'],
-            (string) $row['confidence_score'],
-            (bool) $row['is_locked'],
+            $canonicalId !== null ? (int) $canonicalId : null,
+            $this->decodeJson($rawPayload),
+            $matchMethod,
+            $confidence,
+            $isLocked,
         );
     }
 
@@ -187,15 +202,37 @@ SQL,
     private function decodeJson(mixed $value): array
     {
         if (is_array($value)) {
-            return $value;
+            return $this->stringKeyed($value);
         }
 
         if (is_string($value)) {
             $decoded = json_decode($value, true);
 
-            return is_array($decoded) ? $decoded : [];
+            return is_array($decoded) ? $this->stringKeyed($decoded) : [];
         }
 
         return [];
+    }
+
+    /**
+     * Rebuilds the array keeping only string keys — the raw_payload contract
+     * is a JSON object, so a non-string key means the column is corrupt and
+     * the entry is dropped.
+     *
+     * @param array<mixed, mixed> $value
+     *
+     * @return array<string, mixed>
+     */
+    private function stringKeyed(array $value): array
+    {
+        $result = [];
+
+        foreach ($value as $key => $item) {
+            if (is_string($key)) {
+                $result[$key] = $item;
+            }
+        }
+
+        return $result;
     }
 }

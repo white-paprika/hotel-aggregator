@@ -30,6 +30,16 @@ final class SupplierCatalogSources
             throw new \InvalidArgumentException(sprintf('Unknown supplier "%s".', $supplierCode));
         }
 
-        return $this->sources->get($supplierCode);
+        $source = $this->sources->get($supplierCode);
+
+        if (!$source instanceof CatalogSourceInterface) {
+            throw new \LogicException(sprintf(
+                'Service tagged ingestion.catalog_source "%s" does not implement %s.',
+                $supplierCode,
+                CatalogSourceInterface::class,
+            ));
+        }
+
+        return $source;
     }
 }

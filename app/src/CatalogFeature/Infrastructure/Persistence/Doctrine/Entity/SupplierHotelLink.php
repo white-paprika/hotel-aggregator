@@ -35,6 +35,7 @@ class SupplierHotelLink
     #[ORM\Column(name: 'is_locked', type: Types::BOOLEAN)]
     private bool $isLocked = false;
 
+    /** @var array<string, mixed> */
     #[ORM\Column(name: 'raw_payload', type: 'jsonb')]
     private array $rawPayload = [];
 
@@ -97,11 +98,17 @@ class SupplierHotelLink
         $this->isLocked = $isLocked;
     }
 
+    /**
+     * @return array<string, mixed>
+     */
     public function getRawPayload(): array
     {
         return $this->rawPayload;
     }
 
+    /**
+     * @param array<string, mixed> $rawPayload
+     */
     public function setRawPayload(array $rawPayload): void
     {
         $this->rawPayload = $rawPayload;

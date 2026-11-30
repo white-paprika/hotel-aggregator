@@ -35,6 +35,9 @@
             "migrations/.gitignore"
         ]
     },
+    "phpstan/phpstan": {
+        "version": "2.3.7"
+    },
     "phpunit/phpunit": {
         "version": "12.5",
         "recipe": {

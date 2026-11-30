@@ -31,6 +31,9 @@ use Psr\Log\LoggerInterface;
  */
 final class CanonicalHotelWriter
 {
+    /**
+     * @param UnitOfWorkInterface<WriteExecution> $unitOfWork
+     */
     public function __construct(
         private readonly IngestionInboxRepositoryInterface $ingestionInboxRepository,
         private readonly CanonicalHotelRepositoryInterface $canonicalHotelRepository,
@@ -112,6 +115,8 @@ final class CanonicalHotelWriter
     /**
      * Auto-onboard: a new golden record is always created together with its
      * supplier link. The raw snapshot was already written by the pull.
+     *
+     * @param array<string, mixed> $rawPayload
      */
     private function onboard(array $rawPayload, CanonicalHotel $hotel, NormalizedHotelEvent $event): void
     {

@@ -51,6 +51,7 @@ class CanonicalHotel
     #[ORM\Column(name: 'check_out_time', length: 5, nullable: true)]
     private ?string $checkOutTime = null;
 
+    /** @var list<string> photo URLs as stored in the jsonb column */
     #[ORM\Column(type: 'jsonb')]
     private array $photos = [];
 
@@ -165,11 +166,17 @@ class CanonicalHotel
         $this->checkOutTime = $checkOutTime;
     }
 
+    /**
+     * @return list<string>
+     */
     public function getPhotos(): array
     {
         return $this->photos;
     }
 
+    /**
+     * @param list<string> $photos
+     */
     public function setPhotos(array $photos): void
     {
         $this->photos = $photos;

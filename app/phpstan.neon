@@ -1,0 +1,25 @@
+parameters:
+    level: 9
+    paths:
+        - src
+    tmpDir: var/phpstan
+    parallel:
+        maximumNumberOfProcesses: 4
+    ignoreErrors:
+        # Doctrine hydrates entities outside the analyzed code: the generated
+        # identity is assigned by the ORM/DB after persist, and the lifecycle
+        # timestamp columns (resolved_at / published_at / claimed_at) are
+        # written by raw SQL in the repositories, never by entity setters.
+        - identifier: property.unusedType
+          paths:
+              - '*/Infrastructure/Persistence/Doctrine/Entity/*.php'
+    disallowedMethodCalls:
+        # DBAL 4 removed Connection::exec()/query() entirely, so parameter
+        # binding cannot even be bypassed through them anymore; the remaining
+        # hand-rolled doors stay banned.
+        -
+            method: 'Doctrine\DBAL\Connection::prepare()'
+            message: 'Hand-built statements must go through executeStatement()/executeQuery() with bound params.'
+        -
+            method: 'Doctrine\DBAL\Connection::quote()'
+            message: 'String escaping is not parameter binding — bind the value as a param instead.'

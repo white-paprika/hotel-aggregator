@@ -59,7 +59,7 @@ final class DoctrineCanonicalHotelRepository implements CanonicalHotelRepository
             $this->types(),
         )->fetchOne();
 
-        return (int) $id;
+        return $this->returnedId($id, 'INSERT ... RETURNING id');
     }
 
     public function upsertLww(CanonicalHotel $hotel): LwwWriteResult
@@ -93,7 +93,12 @@ SQL,
             return LwwWriteResult::StaleSkipped;
         }
 
-        return (int) $row['inserted'] === 1 ? LwwWriteResult::Inserted : LwwWriteResult::Applied;
+        $inserted = $row['inserted'] ?? null;
+        if (!is_int($inserted) && !(is_string($inserted) && preg_match('/^[01]$/', $inserted) === 1)) {
+            throw new \LogicException('upsertLww RETURNING returned an unexpected inserted flag.');
+        }
+
+        return (int) $inserted === 1 ? LwwWriteResult::Inserted : LwwWriteResult::Applied;
     }
 
     /**
@@ -120,6 +125,23 @@ SQL,
             'primary_supplier_code' => $hotel->getPrimarySupplierCode(),
             'updated_at' => $hotel->getUpdatedAt(),
         ];
+    }
+
+    /**
+     * Normalizes a DBAL RETURNING scalar (int on some drivers, numeric string
+     * on others) into an int — the cast is guarded, not assumed.
+     */
+    private function returnedId(mixed $raw, string $what): int
+    {
+        if (is_int($raw)) {
+            return $raw;
+        }
+
+        if (is_string($raw) && preg_match('/^-?\d+$/', $raw) === 1) {
+            return (int) $raw;
+        }
+
+        throw new \LogicException(sprintf('%s did not return an integer id (%s).', $what, get_debug_type($raw)));
     }
 
     /**
@@ -156,7 +178,7 @@ SQL,
      * Explicit DBAL type for every column of columnValues(): no bound value
      * may rely on the driver's default string coercion.
      *
-     * @return array<string, mixed>
+     * @return array<string, string>
      */
     private function types(): array
     {

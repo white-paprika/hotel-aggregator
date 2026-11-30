@@ -32,6 +32,9 @@ final class IngestSupplier
     private const MAX_PHOTOS = 20;
     private const MAX_PHOTO_URL_LENGTH = 2_048;
 
+    /**
+     * @param UnitOfWorkInterface<void> $unitOfWork
+     */
     public function __construct(
         private readonly UnitOfWorkInterface $unitOfWork,
         private readonly SupplierHotelLinkRepositoryInterface $supplierHotelLinkRepository,

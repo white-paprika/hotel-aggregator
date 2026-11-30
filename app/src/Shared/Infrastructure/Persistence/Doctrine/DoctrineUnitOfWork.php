@@ -18,6 +18,9 @@ use Doctrine\ORM\EntityManagerInterface;
  *
  * Not re-entrant: beginTransaction() fails if a transaction is already active
  * (see UnitOfWorkInterface). No savepoints — compose whole units in one call.
+ *
+ * @template T
+ * @implements UnitOfWorkInterface<T>
  */
 final class DoctrineUnitOfWork implements UnitOfWorkInterface
 {
@@ -25,6 +28,11 @@ final class DoctrineUnitOfWork implements UnitOfWorkInterface
     {
     }
 
+    /**
+     * @param callable(): T $operation
+     *
+     * @return T
+     */
     public function transactional(callable $operation): mixed
     {
         $connection = $this->entityManager->getConnection();

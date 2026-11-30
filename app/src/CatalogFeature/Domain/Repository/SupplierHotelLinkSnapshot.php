@@ -12,6 +12,9 @@ namespace App\CatalogFeature\Domain\Repository;
  */
 final class SupplierHotelLinkSnapshot
 {
+    /**
+     * @param array<string, mixed> $rawPayload
+     */
     public function __construct(
         public readonly string $supplierCode,
         public readonly string $supplierHotelId,

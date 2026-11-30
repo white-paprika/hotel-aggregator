@@ -39,4 +39,18 @@ final class CanonicalWriteResult
     {
         return $this->outcome === WriteOutcome::Terminal;
     }
+
+    /**
+     * The TerminalReason of a terminal result. Throws on non-terminal results:
+     * the outcome and the kind are constructed together, so reaching this on a
+     * non-terminal result is a programmer error, not a data condition.
+     */
+    public function terminalKind(): TerminalReason
+    {
+        if ($this->kind === null) {
+            throw new \LogicException('A non-terminal result carries no TerminalReason.');
+        }
+
+        return $this->kind;
+    }
 }

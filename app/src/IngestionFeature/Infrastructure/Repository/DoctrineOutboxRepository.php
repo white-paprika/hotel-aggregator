@@ -116,23 +116,29 @@ SQL,
             return new ClaimedBatch([], 0);
         }
 
-        $ids = array_map(static fn (array $row): string => (string) $row['id'], $rows);
+        $ids = [];
+        $items = [];
+        $reclaimed = 0;
+
+        foreach ($rows as $row) {
+            $id = $row['id'] ?? null;
+            $payload = $row['payload'] ?? null;
+            $expired = $row['expired'] ?? null;
+
+            if (!is_string($id) || !is_string($payload) || !is_bool($expired)) {
+                throw new \LogicException('outbox_messages returned an unexpected row shape.');
+            }
+
+            $ids[] = $id;
+            $items[] = new OutboxItem($id, $payload);
+            $reclaimed += $expired ? 1 : 0;
+        }
 
         $connection->executeStatement(
             'UPDATE outbox_messages SET claimed_at = now() WHERE id IN (:ids)',
             ['ids' => $ids],
             ['ids' => ArrayParameterType::STRING],
         );
-
-        $items = array_map(
-            static fn (array $row): OutboxItem => new OutboxItem((string) $row['id'], (string) $row['payload']),
-            $rows,
-        );
-
-        $reclaimed = count(array_filter(
-            $rows,
-            static fn (array $row): bool => (bool) $row['expired'],
-        ));
 
         return new ClaimedBatch($items, $reclaimed);
     }
@@ -143,7 +149,7 @@ SQL,
             return 0;
         }
 
-        return $this->entityManager->getConnection()->executeStatement(
+        return (int) $this->entityManager->getConnection()->executeStatement(
             'UPDATE outbox_messages SET published_at = :published_at WHERE id IN (:ids)',
             [
                 'ids' => $ids,

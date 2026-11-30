@@ -64,7 +64,7 @@ SQL,
 
     public function markResolved(string $supplierCode, string $supplierHotelId): int
     {
-        return $this->entityManager->getConnection()->executeStatement(
+        return (int) $this->entityManager->getConnection()->executeStatement(
             <<<'SQL'
 UPDATE ingestion_failures
 SET resolved_at = :resolved_at

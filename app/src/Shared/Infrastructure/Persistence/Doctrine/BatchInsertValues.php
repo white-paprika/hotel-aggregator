@@ -28,7 +28,7 @@ final class BatchInsertValues
 {
     /**
      * @param array<string, mixed> $params
-     * @param array<string, mixed> $types
+     * @param array<string, string> $types column_N => DBAL type name
      */
     public function __construct(
         public readonly string $sql,

@@ -1,0 +1,26 @@
+name: static-analysis
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  phpstan-and-unit:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+
+      # ext-amqp exists only inside the Docker image; PHPStan and the unit
+      # suite never touch the transport, so the platform check is skipped.
+      - run: composer install --no-interaction --prefer-dist --ignore-platform-req=ext-amqp
+
+      - run: composer phpstan
+      - run: php bin/phpunit --testsuite unit

@@ -15,8 +15,15 @@ namespace App\Shared\Domain\Repository;
  * implementation manages a single connection transaction, no savepoints. Compose
  * whole units in one call rather than nesting them; if a caller ever needs a
  * sub-transaction, add savepoint support to the implementation, not here.
+ *
+ * @template T
  */
 interface UnitOfWorkInterface
 {
+    /**
+     * @param callable(): T $operation
+     *
+     * @return T
+     */
     public function transactional(callable $operation): mixed;
 }
