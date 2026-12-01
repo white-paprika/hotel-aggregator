@@ -53,6 +53,17 @@ services:
     App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface:
         alias: App\IngestionFeature\Infrastructure\Repository\DoctrineOutboxRepository
 
+    App\IngestionFeature\Domain\Repository\QuarantineStoreInterface:
+        alias: App\IngestionFeature\Infrastructure\Repository\MinioQuarantineStore
+
+    App\IngestionFeature\Infrastructure\Repository\MinioQuarantineStore:
+        arguments:
+            $endpoint: '%env(MINIO_ENDPOINT)%'
+            $accessKey: '%env(MINIO_KEY)%'
+            $secretKey: '%env(MINIO_SECRET)%'
+            $region: '%env(MINIO_REGION)%'
+            $bucket: 'ingestion-quarantine'
+
     App\Shared\Domain\Repository\UnitOfWorkInterface:
         alias: App\Shared\Infrastructure\Persistence\Doctrine\DoctrineUnitOfWork
 

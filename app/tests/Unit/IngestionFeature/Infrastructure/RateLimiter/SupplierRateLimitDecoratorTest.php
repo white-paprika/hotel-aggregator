@@ -35,6 +35,11 @@ final class SupplierRateLimitDecoratorTest extends TestCase
         $source = new class implements CatalogSourceInterface {
             public ?string $receivedCursor = null;
 
+            public function isSingleRequest(): bool
+            {
+                return false;
+            }
+
             public function pull(?string $cursor = null): \Generator
             {
                 $this->receivedCursor = $cursor;
@@ -54,6 +59,11 @@ final class SupplierRateLimitDecoratorTest extends TestCase
     {
         $source = new class implements CatalogSourceInterface {
             public bool $started = false;
+
+            public function isSingleRequest(): bool
+            {
+                return false;
+            }
 
             public function pull(?string $cursor = null): \Generator
             {
@@ -141,6 +151,40 @@ final class SupplierRateLimitDecoratorTest extends TestCase
         self::assertLessThanOrEqual(61.0, $wait);
     }
 
+    public function testSingleRequestSourceReservesOneTokenForAllPages(): void
+    {
+        $factory = $this->factory(interval: '60 seconds');
+
+        $source = new class implements CatalogSourceInterface {
+            public function isSingleRequest(): bool
+            {
+                return true;
+            }
+
+            public function pull(?string $cursor = null): \Generator
+            {
+                yield new PullPage(['page-1'], null);
+                yield new PullPage(['page-2'], null);
+                yield new PullPage(['page-3'], null);
+            }
+        };
+
+        $decorator = new SupplierRateLimitDecorator($source, $factory, 's2', new NullLogger());
+
+        // all three pages flow from ONE token — the pull must not wait 60s
+        // between page-1 and page-2 (per-page tokens would)
+        $startedAt = microtime(true);
+        $pages = iterator_to_array($decorator->pull());
+        $elapsed = microtime(true) - $startedAt;
+
+        self::assertCount(3, $pages);
+        self::assertLessThan(5.0, $elapsed, 'single-request pages must not wait for tokens');
+
+        $wait = $factory->create()->reserve(1, 1000)->getWaitDuration();
+        self::assertGreaterThanOrEqual(50.0, $wait);
+        self::assertLessThanOrEqual(61.0, $wait);
+    }
+
     /**
      * @param list<PullPage> $pages
      */
@@ -149,6 +193,11 @@ final class SupplierRateLimitDecoratorTest extends TestCase
         return new class($pages) implements CatalogSourceInterface {
             public function __construct(private readonly array $pages)
             {
+            }
+
+            public function isSingleRequest(): bool
+            {
+                return false;
             }
 
             public function pull(?string $cursor = null): \Generator

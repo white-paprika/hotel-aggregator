@@ -21,6 +21,11 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
     public function testPullWritesLinkAndOutboxAtomicallyThenHandlerWritesCanonical(): void
     {
         $source = new class implements CatalogSourceInterface {
+            public function isSingleRequest(): bool
+            {
+                return false;
+            }
+
             public function pull(?string $cursor = null): \Generator
             {
                 yield new PullPage([
@@ -89,9 +94,14 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
         self::assertNotNull($linkFk);
     }
 
-    public function testOversizedRawSnapshotIsReplacedByAMarkerButTheRecordSurvives(): void
+    public function testOversizedRecordIsRejectedWholeIntoQuarantine(): void
     {
         $source = new class implements CatalogSourceInterface {
+            public function isSingleRequest(): bool
+            {
+                return false;
+            }
+
             public function pull(?string $cursor = null): \Generator
             {
                 yield new PullPage([
@@ -120,24 +130,33 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
         /** @var IngestSupplier $ingest */
         $ingest = static::getContainer()->get(IngestSupplier::class);
 
-        // The record survives — the link row and the outbox event are written.
-        self::assertSame(1, $ingest->ingest('s1', $source));
-        self::assertSame(1, $this->countRows('supplier_hotel_links'));
-        self::assertSame(1, $this->countRows('outbox_messages'));
+        // nothing of the violating record is ingested — no link, no outbox
+        self::assertSame(0, $ingest->ingest('s1', $source));
+        self::assertSame(0, $this->countRows('supplier_hotel_links'));
+        self::assertSame(0, $this->countRows('outbox_messages'));
 
-        $raw = $this->entityManager->getConnection()->executeQuery(
-            "SELECT raw_payload FROM supplier_hotel_links WHERE supplier_hotel_id = 'S1-H-000008'",
-        )->fetchOne();
+        // the quarantine index row exists with the reason
+        $row = $this->entityManager->getConnection()->executeQuery(
+            "SELECT reason_code, object_key, size_bytes, sha256 FROM raw_quarantine
+             WHERE supplier_code = 's1' AND supplier_hotel_id = 'S1-H-000008'",
+        )->fetchAssociative();
 
-        // Valid JSON marker — not a broken truncated string.
-        self::assertIsString($raw);
-        $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+        self::assertNotFalse($row);
+        self::assertSame('record_too_large', $row['reason_code']);
+        self::assertGreaterThan(262_144, (int) $row['size_bytes']);
+        self::assertStringContainsString('s1/', (string) $row['object_key']);
+        self::assertSame(64, strlen((string) $row['sha256']));
 
-        self::assertIsArray($decoded);
-        self::assertTrue($decoded['_truncated']);
-        self::assertGreaterThan(262_144, $decoded['_original_bytes']);
-        self::assertArrayHasKey('_preview', $decoded);
-        self::assertLessThanOrEqual(4_096, strlen($decoded['_preview']));
-        self::assertArrayNotHasKey('blob', $decoded);
+        // and the full body was preserved as an object in minio
+        $client = new \AsyncAws\SimpleS3\SimpleS3Client([
+            'endpoint' => 'http://minio:9000',
+            'accessKeyId' => 'minioadmin',
+            'accessKeySecret' => 'minioadmin',
+            'region' => 'us-east-1',
+            'pathStyleEndpoint' => 'true',
+        ]);
+        $body = (string) $client->download('ingestion-quarantine', (string) $row['object_key']);
+        self::assertStringContainsString('S1-H-000008', $body);
+        self::assertStringContainsString(str_repeat('x', 100), $body);
     }
 }

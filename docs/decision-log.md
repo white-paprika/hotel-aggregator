@@ -3,6 +3,43 @@
 > Timestamped, dated decisions with rationale. Newest first. Each entry names: what was decided,
 > why, and **what would change it**. Consult this before reopening a settled question.
 
+## 2026-11-30 — Phase A implemented: contract + quarantine + S2 streaming (plan §A1–A7)
+
+**Decided / shipped.** The no-silent-truncation policy is now code:
+
+- **A1/A2**: minio (`bitnamilegacy/minio` — the official images are not publicly
+  pullable from this environment: `minio/minio` on Docker Hub is auth-gated and quay
+  returns 401) + `QuarantineStoreInterface`/`MinioQuarantineStore` + `raw_quarantine`
+  index table (migration `Version20261130120001`). Buckets are created lazily by the
+  app (`ensureBucket`, idempotent) — no init service. The S3 client uses
+  **path-style** addressing (`pathStyleEndpoint => 'true'`); the AWS default
+  virtual-host style resolves `bucket.minio` and fails in compose.
+- **A3/A4**: `SupplierContract` (256 KiB record / 10k description / 20 photos /
+  2048 photo-url / 500 rooms) + `ContractValidator`; `IngestSupplier` rejects
+  violating records WHOLE before the page transaction — quarantine object (sha256
+  content-addressed, `s{n}/{Ymd}/{sha}.json`) + index row + `ingestion.quarantined`
+  metric + `raw_rejected` log. The `_truncated` marker and `capDescription`/
+  `capPhotos` are gone. `NormalizedHotel` gained `rawBody` (S1 line / S2 hotel
+  element XML) — the size check and the quarantine body prefer the wire format.
+- **A7**: `CatalogSourceInterface::isSingleRequest()` (S2 true; decorator reserves
+  one token per pull for single-request sources). S2 parses streamed: `buffer =>
+  false` + `toStream()` spooled to a temp file, then `XMLReader` pull-parses it
+  (`readOuterXml` per hotel, libxml error ⇒ pull fails loudly), pages chunked at
+  1000 (binds stay far below the 65535-param ceiling).
+
+**Deviation from the plan**: the plan said "parse directly from the HTTP stream" —
+PHP 8.3 has no `XMLReader::fromStream()` (that is PHP 8.4+), so the response is
+spooled to a local temp file (incremental, memory-bounded, deleted after the pull)
+and streamed from disk. NOT minio staging — the "no staging" decision stands; the
+spool is a local parse artifact.
+
+**Verified**: phpstan level 9 clean; unit 105/294; functional 21/126 (real minio +
+Postgres — quarantine object round-trip asserted); live pulls s1/s2/s3 green.
+
+**What would change it.** PHP 8.4 in the image → drop the spool, use
+`XMLReader::fromStream($response->toStream())`. A third delivery mode → upgrade
+`isSingleRequest()` to a request-shape enum.
+
 ## 2026-11-30 — S2 dump: direct HTTP streaming, no minio staging; sim needs no changes
 
 **Decided.** A7 parses the S2 XML dump **directly from the HTTP stream**

@@ -2,8 +2,10 @@
 
 > Step-by-step plan, all open questions resolved (§D). Supersedes the S1
 > stopgap (256 KiB marker) from `docs/supplier-adapters-review.md` and answers
-> the open question there. Not implemented yet — Phase A is the next workstream,
-> A fully first, then B.
+> the open question there.
+>
+> **Status: Phase A (A1–A7) is IMPLEMENTED and committed** (see the 2026-11-30
+> decision-log entry for deviations). Phase B remains the next workstream.
 
 ## 0. Policy (decided)
 

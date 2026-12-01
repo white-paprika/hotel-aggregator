@@ -8,6 +8,9 @@ namespace App\IngestionFeature\Domain;
  * One normalized supplier hotel, as produced by an adapter (pull-side record).
  * `rawPayload` is the full supplier snapshot — written to
  * `supplier_hotel_links.raw_payload` by the pull, never put on the queue.
+ * `rawBody` is the original wire representation when the adapter keeps one
+ * (S1 jsonl line, S2 hotel element XML) — the contract size check and the
+ * quarantine body prefer it over the re-encoded snapshot.
  */
 final class NormalizedHotel
 {
@@ -34,6 +37,7 @@ final class NormalizedHotel
         public readonly array $rooms,
         public readonly \DateTimeImmutable $updatedAt,
         public readonly array $rawPayload,
+        public readonly ?string $rawBody = null,
     ) {
     }
 }

@@ -412,6 +412,25 @@ Mapped to the plan's `P#` and `Flow` labels.
 | S2 | dump 1 / 600 s | — | 3 rps | — (webhook push) | 3 rps |
 | S3 | scroll 1 req / 60 s | — | 3 rps | 20 rps (polling) | 3 rps |
 
+### 7.7 Aggregator-side record contract (reject + quarantine)
+
+The aggregator enforces a **per-supplier record contract** at the normalization
+point (policy: no silent truncation — a violating record is rejected WHOLE):
+
+| Limit | Value | Violation → reason_code |
+|---|---|---|
+| max record bytes (wire body or re-encoded snapshot) | 262 144 (256 KiB) | `record_too_large` |
+| description chars | 10 000 | `description_too_long` |
+| photos per hotel | 20 | `too_many_photos` |
+| photo URL chars | 2 048 | `photo_url_too_long` |
+| rooms per hotel | 500 | `too_many_rooms` |
+
+A violation is treated as a **supplier bug**: the record is written to
+quarantine (full body as a content-addressed object in minio + a slim
+`raw_quarantine` index row), counted (`ingestion.quarantined`) and logged
+(`raw_rejected`), and nothing of it is ingested — no link row, no outbox
+event, no canonical record. The rest of the page continues.
+
 ---
 
 ## 8. Gotchas & edge cases

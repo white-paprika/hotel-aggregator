@@ -10,28 +10,41 @@ use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\API\Service\PullPage;
 use App\IngestionFeature\Application\IngestSupplier;
+use App\IngestionFeature\Domain\ContractValidator;
 use App\IngestionFeature\Domain\NormalizedHotel;
+use App\IngestionFeature\Domain\QuarantinedRecord;
+use App\IngestionFeature\Domain\Repository\QuarantineStoreInterface;
 use App\IngestionFeature\Domain\Repository\ClaimedBatch;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
 use App\IngestionFeature\Domain\Repository\SupplierPullCursorStoreInterface;
+use App\Shared\Domain\Port\CounterInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
 
 /**
- * C4: the pull is the payload normalization point — unbounded supplier fields
- * are capped BEFORE the event reaches the outbox/AMQP. Phase A+B: the pull
- * batches — one transaction per PAGE, with multi-row upsertRawMany/appendMany,
- * and the supplier cursor is persisted AFTER the page is durably written.
+ * C4: the pull is the contract enforcement point — a record violating the
+ * supplier contract is rejected WHOLE into quarantine (nothing silently
+ * truncated). Phase A+B: the pull batches — one transaction per PAGE, with
+ * multi-row upsertRawMany/appendMany, and the supplier cursor is persisted
+ * AFTER the page is durably written.
  */
 final class IngestSupplierTest extends TestCase
 {
-    public function testCapsUnboundedPayloadBeforeEnqueueing(): void
+    public function testContractViolationRejectsTheWholeRecordIntoQuarantine(): void
     {
         $outbox = $this->outbox();
         $unitOfWork = $this->unitOfWork();
         $links = $this->links();
+        $quarantine = $this->quarantine();
+        $counter = $this->counter();
+
         $source = new class implements CatalogSourceInterface {
+            public function isSingleRequest(): bool
+            {
+                return false;
+            }
+
             public function pull(?string $cursor = null): \Generator
             {
                 yield new PullPage([
@@ -47,28 +60,58 @@ final class IngestSupplierTest extends TestCase
                         description: str_repeat('d', 15_000),
                         checkInTime: null,
                         checkOutTime: null,
-                        photos: [
-                            ...array_fill(0, 22, 'https://cdn.example/photo.jpg'),
-                            str_repeat('x', 3_000), // overlong URL — dropped
-                        ],
+                        photos: [],
                         amenities: [],
                         rooms: [],
                         updatedAt: new \DateTimeImmutable('2026-01-01T00:10:03Z'),
                         rawPayload: ['name' => 'Hotel'],
                     ),
+                    new NormalizedHotel(
+                        supplierCode: 's1',
+                        supplierHotelId: 'S1-H-000010',
+                        name: 'Compliant',
+                        city: 'Moscow',
+                        address: null,
+                        latitude: '55.7',
+                        longitude: '37.6',
+                        starRating: 4,
+                        description: null,
+                        checkInTime: null,
+                        checkOutTime: null,
+                        photos: [],
+                        amenities: [],
+                        rooms: [],
+                        updatedAt: new \DateTimeImmutable('2026-01-01T00:10:04Z'),
+                        rawPayload: ['name' => 'Compliant'],
+                    ),
                 ], null);
             }
         };
 
-        $ingest = new IngestSupplier($unitOfWork, $links, $outbox, $this->cursorStore(), new NullLogger());
+        $ingest = new IngestSupplier(
+            $unitOfWork,
+            $links,
+            $outbox,
+            $this->cursorStore(),
+            $quarantine,
+            new ContractValidator(),
+            $counter,
+            new NullLogger(),
+        );
+
+        // the violating record is rejected, the compliant one still flows
         self::assertSame(1, $ingest->ingest('s1', $source));
+
+        self::assertCount(1, $quarantine->records);
+        self::assertSame('description_too_long', $quarantine->records[0]->reasonCode);
+        self::assertSame('S1-H-000009', $quarantine->records[0]->supplierHotelId);
+        self::assertSame(1, $counter->counts['ingestion.quarantined'] ?? 0);
 
         self::assertCount(1, $outbox->payloads);
         $event = unserialize($outbox->payloads[0], ['allowed_classes' => true]);
         self::assertInstanceOf(NormalizedHotelEvent::class, $event);
-
-        self::assertSame(10_000, mb_strlen($event->description ?? ''));
-        self::assertCount(20, $event->photos);
+        self::assertSame('Compliant', $event->name);
+        self::assertNull($event->description);
     }
 
     public function testBatchesOneTransactionPerPage(): void
@@ -105,6 +148,11 @@ final class IngestSupplierTest extends TestCase
         };
 
         $source = new class implements CatalogSourceInterface {
+            public function isSingleRequest(): bool
+            {
+                return false;
+            }
+
             public function pull(?string $cursor = null): \Generator
             {
                 yield new PullPage($this->hotels('a', 'b'), 'cursor-2');     // page 1
@@ -141,7 +189,7 @@ final class IngestSupplierTest extends TestCase
         };
 
         $store = $this->cursorStore();
-        $ingest = new IngestSupplier($unitOfWork, $links, $outbox, $store, new NullLogger());
+        $ingest = new IngestSupplier($unitOfWork, $links, $outbox, $store, $this->quarantine(), new ContractValidator(), $this->counter(), new NullLogger());
         self::assertSame(3, $ingest->ingest('s1', $source));
 
         self::assertSame(2, $unitOfWork->transactions);          // one tx per PAGE, not per hotel
@@ -162,6 +210,11 @@ final class IngestSupplierTest extends TestCase
             {
             }
 
+            public function isSingleRequest(): bool
+            {
+                return false;
+            }
+
             public function pull(?string $cursor = null): \Generator
             {
                 $this->receivedCursor = $cursor;
@@ -171,11 +224,43 @@ final class IngestSupplierTest extends TestCase
         };
 
         $store = $this->cursorStore(['s1' => 'stored-cursor']);
-        $ingest = new IngestSupplier($this->unitOfWork(), $this->links(), $this->outbox(), $store, new NullLogger());
+        $ingest = new IngestSupplier($this->unitOfWork(), $this->links(), $this->outbox(), $store, $this->quarantine(), new ContractValidator(), $this->counter(), new NullLogger());
 
         $ingest->ingest('s1', $source, $store->get('s1'));
 
         self::assertSame('stored-cursor', $source->receivedCursor);
+    }
+
+    /**
+     * @return QuarantineStoreInterface&object{records: list<QuarantinedRecord>}
+     */
+    private function quarantine(): QuarantineStoreInterface
+    {
+        return new class implements QuarantineStoreInterface {
+            /** @var list<QuarantinedRecord> */
+            public array $records = [];
+
+            public function record(QuarantinedRecord $record): void
+            {
+                $this->records[] = $record;
+            }
+        };
+    }
+
+    /**
+     * @return CounterInterface&object{counts: array<string, int>}
+     */
+    private function counter(): CounterInterface
+    {
+        return new class implements CounterInterface {
+            /** @var array<string, int> */
+            public array $counts = [];
+
+            public function increment(string $metric, int $delta = 1): void
+            {
+                $this->counts[$metric] = ($this->counts[$metric] ?? 0) + $delta;
+            }
+        };
     }
 
     /**

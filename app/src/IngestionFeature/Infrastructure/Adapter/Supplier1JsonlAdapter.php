@@ -60,7 +60,7 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements Catalog
                 }
 
                 try {
-                    $page[] = $this->normalize($data);
+                    $page[] = $this->normalize($data, $line);
                 } catch (\Throwable $e) {
                     $this->integrationLogger->warning('invalid hotel record skipped', [
                         'supplier_id' => self::SUPPLIER,
@@ -111,7 +111,7 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements Catalog
     /**
      * @param array<string, mixed> $data
      */
-    private function normalize(array $data): NormalizedHotel
+    private function normalize(array $data, string $rawBody): NormalizedHotel
     {
         $coordinates = $this->requireArray($data, 'coordinates', self::SUPPLIER);
 
@@ -132,6 +132,7 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements Catalog
             rooms: $this->requireListOfObjects($data, 'rooms', self::SUPPLIER),
             updatedAt: $this->parseUpdatedAt($this->requireString($data, 'updated_at', self::SUPPLIER), self::SUPPLIER),
             rawPayload: $data,
+            rawBody: $rawBody,
         );
     }
 }

@@ -39,6 +39,7 @@ abstract class IngestionFunctionalTestCase extends KernelTestCase
         $schemaManager = $connection->createSchemaManager();
 
         foreach ([
+            'raw_quarantine',
             'outbox_messages',
             'poisoned_messages',
             'ingestion_failures',
@@ -65,6 +66,7 @@ abstract class IngestionFunctionalTestCase extends KernelTestCase
                 \App\Shared\Infrastructure\Persistence\Doctrine\Entity\PoisonedMessage::class,
                 \App\CatalogFeature\Infrastructure\Persistence\Doctrine\Entity\IngestionFailure::class,
                 \App\IngestionFeature\Infrastructure\Persistence\Doctrine\Entity\OutboxMessage::class,
+                \App\IngestionFeature\Infrastructure\Persistence\Doctrine\Entity\RawQuarantine::class,
             ],
         ));
     }

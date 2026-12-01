@@ -13,6 +13,15 @@ use Symfony\Contracts\HttpClient\ResponseInterface;
  */
 abstract class AbstractPullAdapter
 {
+    /**
+     * Default: each page is its own HTTP request (S1/S3). Single-request
+     * sources (S2) override.
+     */
+    public function isSingleRequest(): bool
+    {
+        return false;
+    }
+
     protected function guardResponse(ResponseInterface $response, string $supplierCode, string $endpoint): void
     {
         // getStatusCode() initializes the response without throwing; getHeaders()/getContent()

@@ -15,14 +15,7 @@ final class Supplier2XmlAdapterTest extends TestCase
 {
     public function testParsesGoldenDump(): void
     {
-        $client = new MockHttpClient([
-            new MockResponse(
-                file_get_contents(__DIR__ . '/../../Fixtures/s2_hotels.xml') ?: '',
-                ['http_code' => 200, 'response_headers' => ['Content-Type' => 'application/xml']],
-            ),
-        ]);
-
-        $adapter = new Supplier2XmlAdapter($client, new NullLogger());
+        $adapter = $this->adapter((string) file_get_contents(__DIR__ . '/../../Fixtures/s2_hotels.xml'));
 
         $pages = iterator_to_array($adapter->pull(), false);
 
@@ -37,11 +30,79 @@ final class Supplier2XmlAdapterTest extends TestCase
         self::assertSame(3, $hotel->starRating);
         self::assertNull($hotel->description);
         self::assertNull($hotel->checkInTime);
+        self::assertNotNull($hotel->rawBody);
+        self::assertStringContainsString('<hotel id="S2-H-00001"', $hotel->rawBody);
 
         $room = $hotel->rooms[0];
         self::assertSame('Standard Twin', $room['room_type_name']);
         self::assertSame('8500.00', $room['price_per_night']);
         self::assertSame(5, $room['rooms_count']);
         self::assertSame('RUB', $room['currency']);
+    }
+
+    public function testIsSingleRequest(): void
+    {
+        self::assertTrue($this->adapter('<hotels></hotels>')->isSingleRequest());
+    }
+
+    public function testChunksTheDocumentIntoBoundedPages(): void
+    {
+        $adapter = $this->adapter($this->document(2500));
+
+        $pages = iterator_to_array($adapter->pull(), false);
+
+        self::assertCount(3, $pages);
+        self::assertCount(1000, $pages[0]->hotels);
+        self::assertCount(1000, $pages[1]->hotels);
+        self::assertCount(500, $pages[2]->hotels);
+        self::assertNull($pages[2]->nextCursor);
+        self::assertSame('S2-H-00001', $pages[0]->hotels[0]->supplierHotelId);
+        self::assertSame('S2-H-02500', $pages[2]->hotels[499]->supplierHotelId);
+    }
+
+    public function testMalformedDocumentFailsThePull(): void
+    {
+        $adapter = $this->adapter('<hotels><hotel id="S2-H-1" stars="3" updated_at="2026-01-01T00:00:00Z"><name>Broken</hotels>');
+
+        $this->expectException(\App\IngestionFeature\Domain\Exception\SupplierPullFailedException::class);
+        $this->expectExceptionMessage('malformed XML document');
+
+        iterator_to_array($adapter->pull(), false);
+    }
+
+    private function adapter(string $xml): Supplier2XmlAdapter
+    {
+        $client = new MockHttpClient([
+            new MockResponse(
+                $xml,
+                ['http_code' => 200, 'response_headers' => ['Content-Type' => 'application/xml']],
+            ),
+        ]);
+
+        return new Supplier2XmlAdapter($client, new NullLogger());
+    }
+
+    private function document(int $hotels): string
+    {
+        $lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<hotels generated_at="2026-01-01T00:00:00Z">'];
+
+        for ($i = 1; $i <= $hotels; ++$i) {
+            $lines[] = sprintf(
+                '<hotel id="S2-H-%05d" stars="3" updated_at="2026-01-01T00:00:00Z">'
+                . '<name>Hotel %d</name><city>Moscow</city><address>Street %d</address>'
+                . '<coordinates lat="55.7" lng="37.6"/>'
+                . '<rooms><room><type>Standard Twin</type><capacity>2</capacity><rooms_count>5</rooms_count>'
+                . '<price_per_night currency="RUB">8500.00</price_per_night>'
+                . '<cancellation_policy><type>free_until</type><free_until>2026-01-10</free_until><penalty_percent>0</penalty_percent></cancellation_policy>'
+                . '</room></rooms></hotel>',
+                $i,
+                $i,
+                $i,
+            );
+        }
+
+        $lines[] = '</hotels>';
+
+        return implode("\n", $lines);
     }
 }

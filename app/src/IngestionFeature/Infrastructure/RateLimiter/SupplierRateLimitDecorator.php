@@ -37,37 +37,49 @@ final class SupplierRateLimitDecorator implements CatalogSourceInterface
     ) {
     }
 
+    public function isSingleRequest(): bool
+    {
+        return $this->inner->isSingleRequest();
+    }
+
     public function pull(?string $cursor = null): \Generator
     {
         $limiter = $this->limiterFactory->create();
         $inner = null;
         $pages = 0;
 
+        // S2 serves the whole catalog in one streamed response: its pages are
+        // slices of a single request, so the token granularity is one per PULL
+        // (not per page). S1/S3 keep one token per page/request.
+        $reservePerPage = !$this->inner->isSingleRequest();
+
         while (true) {
-            try {
-                $rateLimit = $limiter->reserve(1, self::MAX_WAIT_SECONDS);
-            } catch (MaxWaitDurationExceededException $e) {
-                if ($pages === 0) {
-                    throw new SupplierPullFailedException(
-                        $this->supplierCode,
-                        sprintf(
-                            'catalog rate limit exhausted; retry in ~%d seconds',
-                            (int) ($e->getRateLimit()->getRetryAfter()->getTimestamp() - time()),
-                        ),
-                    );
+            if ($reservePerPage || $pages === 0) {
+                try {
+                    $rateLimit = $limiter->reserve(1, self::MAX_WAIT_SECONDS);
+                } catch (MaxWaitDurationExceededException $e) {
+                    if ($pages === 0) {
+                        throw new SupplierPullFailedException(
+                            $this->supplierCode,
+                            sprintf(
+                                'catalog rate limit exhausted; retry in ~%d seconds',
+                                (int) ($e->getRateLimit()->getRetryAfter()->getTimestamp() - time()),
+                            ),
+                        );
+                    }
+
+                    // trailing token after real work — the limiter consumed
+                    // nothing; the remaining pages continue next window
+                    $this->integrationLogger->warning('Pull throttled; continuing next window', [
+                        'supplier_id' => $this->supplierCode,
+                        'outcome' => 'pull_throttled',
+                        'pages' => $pages,
+                    ]);
+                    break;
                 }
 
-                // trailing token after real work — the limiter consumed
-                // nothing; the remaining pages continue next window
-                $this->integrationLogger->warning('Pull throttled; continuing next window', [
-                    'supplier_id' => $this->supplierCode,
-                    'outcome' => 'pull_throttled',
-                    'pages' => $pages,
-                ]);
-                break;
+                $rateLimit->wait();
             }
-
-            $rateLimit->wait();
 
             // the inner source is created only AFTER the token was granted;
             // a Generator is lazy — the actual fetch happens on rewind()/next()

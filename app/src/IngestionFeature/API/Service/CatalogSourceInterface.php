@@ -25,4 +25,13 @@ interface CatalogSourceInterface
      * @return \Generator<PullPage>
      */
     public function pull(?string $cursor = null): \Generator;
+
+    /**
+     * Whether one page corresponds to one HTTP request. S1/S3 fetch a new
+     * request per page (false); S2 serves the whole catalog in one streamed
+     * response and its pages are slices of that single request (true). The
+     * rate-limiter decorator uses this to decide the token granularity:
+     * per page vs one per pull.
+     */
+    public function isSingleRequest(): bool;
 }
