@@ -8,6 +8,7 @@ use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkSnapshot;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
 use App\Shared\Infrastructure\Persistence\Doctrine\BatchInsertBuilder;
+use App\Shared\Infrastructure\Persistence\Doctrine\DbRow;
 use App\Shared\Infrastructure\Persistence\Doctrine\SqlIdentifier;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
@@ -86,27 +87,12 @@ final class DoctrineSupplierHotelLinkRepository implements SupplierHotelLinkRepo
             return null;
         }
 
-        $canonicalId = $row['canonical_hotel_id'] ?? null;
-        $matchMethod = $row['match_method'] ?? null;
-        $confidence = $row['confidence_score'] ?? null;
-        $isLocked = $row['is_locked'] ?? null;
-        $rawPayload = $row['raw_payload'] ?? null;
-
-        if (
-            ($canonicalId !== null && !is_int($canonicalId) && !(is_string($canonicalId) && preg_match('/^-?\d+$/', $canonicalId) === 1))
-            || !is_string($matchMethod)
-            || !is_string($confidence)
-            || !is_bool($isLocked)
-        ) {
-            throw new \LogicException('supplier_hotel_links returned an unexpected row shape.');
-        }
-
         return new SupplierHotelLinkState(
-            $canonicalId !== null ? (int) $canonicalId : null,
-            $this->decodeJson($rawPayload),
-            $matchMethod,
-            $confidence,
-            $isLocked,
+            DbRow::intOrNull($row, 'canonical_hotel_id', 'supplier_hotel_links'),
+            $this->decodeJson($row['raw_payload'] ?? null),
+            DbRow::string($row, 'match_method', 'supplier_hotel_links'),
+            DbRow::string($row, 'confidence_score', 'supplier_hotel_links'),
+            DbRow::bool($row, 'is_locked', 'supplier_hotel_links'),
         );
     }
 

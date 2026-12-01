@@ -9,6 +9,7 @@ use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\LwwWriteResult;
 use App\CatalogFeature\Infrastructure\Persistence\Doctrine\CanonicalHotelDomainMapper;
 use App\CatalogFeature\Infrastructure\Persistence\Doctrine\Entity\CanonicalHotel as HotelEntity;
+use App\Shared\Infrastructure\Persistence\Doctrine\DbRow;
 use App\Shared\Infrastructure\Persistence\Doctrine\SqlIdentifier;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
@@ -59,7 +60,7 @@ final class DoctrineCanonicalHotelRepository implements CanonicalHotelRepository
             $this->types(),
         )->fetchOne();
 
-        return $this->returnedId($id, 'INSERT ... RETURNING id');
+        return DbRow::scalarToInt($id, 'INSERT ... RETURNING id');
     }
 
     public function upsertLww(CanonicalHotel $hotel): LwwWriteResult
@@ -93,12 +94,9 @@ SQL,
             return LwwWriteResult::StaleSkipped;
         }
 
-        $inserted = $row['inserted'] ?? null;
-        if (!is_int($inserted) && !(is_string($inserted) && preg_match('/^[01]$/', $inserted) === 1)) {
-            throw new \LogicException('upsertLww RETURNING returned an unexpected inserted flag.');
-        }
-
-        return (int) $inserted === 1 ? LwwWriteResult::Inserted : LwwWriteResult::Applied;
+        return DbRow::int($row, 'inserted', 'canonical_hotels') === 1
+            ? LwwWriteResult::Inserted
+            : LwwWriteResult::Applied;
     }
 
     /**
@@ -125,23 +123,6 @@ SQL,
             'primary_supplier_code' => $hotel->getPrimarySupplierCode(),
             'updated_at' => $hotel->getUpdatedAt(),
         ];
-    }
-
-    /**
-     * Normalizes a DBAL RETURNING scalar (int on some drivers, numeric string
-     * on others) into an int — the cast is guarded, not assumed.
-     */
-    private function returnedId(mixed $raw, string $what): int
-    {
-        if (is_int($raw)) {
-            return $raw;
-        }
-
-        if (is_string($raw) && preg_match('/^-?\d+$/', $raw) === 1) {
-            return (int) $raw;
-        }
-
-        throw new \LogicException(sprintf('%s did not return an integer id (%s).', $what, get_debug_type($raw)));
     }
 
     /**

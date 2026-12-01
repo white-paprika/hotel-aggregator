@@ -8,6 +8,7 @@ use App\IngestionFeature\Domain\Repository\ClaimedBatch;
 use App\IngestionFeature\Domain\Repository\OutboxItem;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
 use App\Shared\Infrastructure\Persistence\Doctrine\BatchInsertBuilder;
+use App\Shared\Infrastructure\Persistence\Doctrine\DbRow;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
@@ -121,13 +122,9 @@ SQL,
         $reclaimed = 0;
 
         foreach ($rows as $row) {
-            $id = $row['id'] ?? null;
-            $payload = $row['payload'] ?? null;
-            $expired = $row['expired'] ?? null;
-
-            if (!is_string($id) || !is_string($payload) || !is_bool($expired)) {
-                throw new \LogicException('outbox_messages returned an unexpected row shape.');
-            }
+            $id = DbRow::string($row, 'id', 'outbox_messages');
+            $payload = DbRow::string($row, 'payload', 'outbox_messages');
+            $expired = DbRow::bool($row, 'expired', 'outbox_messages');
 
             $ids[] = $id;
             $items[] = new OutboxItem($id, $payload);
