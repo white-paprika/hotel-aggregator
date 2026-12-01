@@ -3,6 +3,26 @@
 > Timestamped, dated decisions with rationale. Newest first. Each entry names: what was decided,
 > why, and **what would change it**. Consult this before reopening a settled question.
 
+## 2026-11-30 — S2 dump: direct HTTP streaming, no minio staging; sim needs no changes
+
+**Decided.** A7 parses the S2 XML dump **directly from the HTTP stream**
+(`buffer => false` + `toStream()` + `XMLReader::fromStream()`) — the dump is
+never staged in minio first. Staging would reintroduce full-document buffering
+and add a pointless hop; minio's roles stay quarantine (Phase A) and S4
+snapshots (Phase B).
+
+**Verified sim-side:** supplier2-sim already streams — `Response::send()`
+runs the streamer callback directly (the `ob_start` buffering in `body()` is
+only hit by the outcome logger for status ≥ 400), `DumpHotelsXml` echoes per
+hotel, `HotelRepository::each()` is keyset-paginated DB reads (1000/batch),
+and there is no `Content-Length` → chunked transfer. No sim changes are part
+of A7; optional load-test hardening (per-batch `flush()`, an `ob_get_level()`
+assertion in `send()`) is noted but not scheduled.
+
+**What would change it.** An immutable point-in-time audit copy of a
+historical catalog (reprocessing requirement) — then staged dated dump objects
+become worthwhile as an audit-trail feature, separate from ingestion.
+
 ## 2026-11-30 — S2 streaming is not deferred: A7 covers streamed parse + chunked pages
 
 **Decided.** The "streamed-parse upgrade, deliberate follow-up" for S2 is retired: load

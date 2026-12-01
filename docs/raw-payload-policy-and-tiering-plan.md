@@ -133,6 +133,24 @@ bind ceiling.
 **O1 note.** S1 jsonl line-streaming remains deferred — per-page buffering at
 1000 lines is already bounded; only S2 needed full streaming.
 
+**Supplier2-sim side (verified): no changes required.** The sim already
+streams the dump: `Response::send()` invokes the streamer callback directly
+(the `ob_start` buffering lives only in `body()`, which the outcome logger
+touches only for status ≥ 400), `DumpHotelsXml` echoes each hotel as it goes,
+`HotelRepository::each()` is DB-side keyset pagination (batches of 1000), and
+the response carries no `Content-Length` → chunked transfer. Optional
+load-test hardening (not required): explicit `flush()` per hotel/batch so
+`output_buffering` can never coalesce the response, and an `ob_get_level()`
+assertion in `send()` so a future middleware cannot silently buffer the
+"stream".
+
+**No minio staging.** The dump is parsed **directly from the HTTP stream** —
+staging it to minio first would reintroduce full-document buffering plus a
+pointless hop. minio's roles stay quarantine (Phase A) and S4 snapshots
+(Phase B). Trigger (decision-log): staged dated dumps become worthwhile only
+if an immutable point-in-time audit copy of a historical catalog is ever
+required — that is an audit-trail feature, not ingestion.
+
 ---
 
 ## Phase B — Supplier 4 (normal hot + huge tiered) and blob storage
