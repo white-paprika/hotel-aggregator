@@ -3,6 +3,37 @@
 > Timestamped, dated decisions with rationale. Newest first. Each entry names: what was decided,
 > why, and **what would change it**. Consult this before reopening a settled question.
 
+## 2026-11-30 — rawPayload cap: 256 KiB marker, not a broken string (stopgap)
+
+**Decided.** `IngestSupplier::toSnapshot` caps the raw supplier snapshot at 256 KiB
+(`MAX_RAW_PAYLOAD_BYTES`). An oversized snapshot is replaced by a **valid JSON marker**
+(`{_truncated: true, _original_bytes, _preview}` — preview bounded at 4 KiB), and a
+`raw_truncated` warning is logged. The link row, outbox event and canonical record all
+survive — only the verbatim snapshot shrinks.
+
+**Why.** `raw_payload` was the one unbounded supplier field (C4 caps description/photos but
+not the snapshot), and jsonb has no practical limit. A truncated *string* would be corrupt
+JSON — useless to every consumer — so the marker keeps the column valid and detectable.
+
+**What would change it / open trigger.** The cap loses the original snapshot; pick a
+no-data-loss policy before any real supplier connects: (a) tiered storage (full snapshot
+into a separate table/object store for oversized rows), (b) reject-and-refetch semantics
+with a reconciliation path, or (c) per-supplier field allowlists so snapshots never exceed
+the cap. See `docs/supplier-adapters-review.md` §Open question.
+
+## 2026-11-30 — Supplier adapters review applied (R1–R4, S1 stopgap)
+
+**Decided.** Applied the readability findings from `docs/supplier-adapters-review.md`:
+`CatalogSourceInterface` imported (all adapters), `parseUpdatedAt` hoisted to
+`AbstractPullAdapter`, S1's `nextOverlap()` extracted, `firstHeader()` helper added.
+S1's rawPayload cap landed as the stopgap above; S2 (line-length guard) and O1 (streamed
+reading) remain pending.
+
+**Why.** The review found no correctness bug — these were hygiene fixes plus the one real
+gap (unbounded raw_payload).
+
+**What would change it.** S2/O1 depend on the S1 follow-up policy; revisit together.
+
 ## 2026-11-30 — SQL safety policy: bound values, guarded identifiers, explicit types
 
 **Decided.** Raw SQL in the repositories stays, but under three executable rules (not discipline):

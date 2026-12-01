@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\IngestionFeature\Infrastructure\Adapter;
 
+use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\API\Service\PullPage;
 use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
 use App\IngestionFeature\Domain\NormalizedHotel;
@@ -16,7 +17,7 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
  * shared-cutoff second (deduped downstream); a non-advancing cursor is the
  * guard against `mutate_dump`'s same-second flood.
  */
-final class Supplier1JsonlAdapter extends AbstractPullAdapter implements \App\IngestionFeature\API\Service\CatalogSourceInterface
+final class Supplier1JsonlAdapter extends AbstractPullAdapter implements CatalogSourceInterface
 {
     private const SUPPLIER = 's1';
     private const PAGE_LIMIT = 1000;
@@ -40,7 +41,7 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements \App\In
             $response = $this->client->request('GET', '/dump/hotels.jsonl', ['query' => $query]);
             $this->guardResponse($response, self::SUPPLIER, '/dump/hotels.jsonl');
 
-            $nextSince = $response->getHeaders()['x-next-since'][0] ?? null;
+            $nextSince = $this->firstHeader($response, 'x-next-since');
 
             $page = [];
             foreach (explode("\n", $response->getContent()) as $line) {
@@ -76,8 +77,7 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements \App\In
                 break; // short page: done
             }
 
-            $next = \DateTimeImmutable::createFromFormat('Y-m-d\TH:i:s\Z', (string) $nextSince, new \DateTimeZone('UTC'));
-            $overlap = ($next === false ? null : $next->modify('-1 second')->format('Y-m-d\TH:i:s\Z'));
+            $overlap = self::nextOverlap($nextSince);
 
             if ($overlap === null || $overlap === $since) {
                 $this->integrationLogger->error('S1 cursor is not advancing; stopping the pull', [
@@ -89,6 +89,23 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements \App\In
 
             $since = $overlap;
         }
+    }
+
+    /**
+     * The keyset overlap: X-Next-Since points past the last row of the page,
+     * so the pull resumes from one second earlier and rows sharing the cutoff
+     * second are re-seen (deduped downstream). Null means the header was
+     * unparseable — the caller stops the pull.
+     */
+    private static function nextOverlap(string $nextSince): ?string
+    {
+        $next = \DateTimeImmutable::createFromFormat('Y-m-d\TH:i:s\Z', $nextSince, new \DateTimeZone('UTC'));
+
+        if ($next === false) {
+            return null;
+        }
+
+        return $next->modify('-1 second')->format('Y-m-d\TH:i:s\Z');
     }
 
     /**
@@ -113,19 +130,8 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements \App\In
             photos: $this->listOfStrings($data, 'photos'),
             amenities: $this->listOfStrings($data, 'amenities'),
             rooms: $this->requireListOfObjects($data, 'rooms', self::SUPPLIER),
-            updatedAt: $this->parseUpdatedAt($this->requireString($data, 'updated_at', self::SUPPLIER)),
+            updatedAt: $this->parseUpdatedAt($this->requireString($data, 'updated_at', self::SUPPLIER), self::SUPPLIER),
             rawPayload: $data,
         );
-    }
-
-    private function parseUpdatedAt(string $value): \DateTimeImmutable
-    {
-        $date = \DateTimeImmutable::createFromFormat('Y-m-d\TH:i:s\Z', $value, new \DateTimeZone('UTC'));
-
-        if ($date === false) {
-            throw new SupplierPullFailedException(self::SUPPLIER, 'invalid updated_at');
-        }
-
-        return $date;
     }
 }

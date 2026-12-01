@@ -33,6 +33,17 @@ final class IngestSupplier
     private const MAX_PHOTO_URL_LENGTH = 2_048;
 
     /**
+     * Stopgap cap for the raw supplier snapshot (raw_payload): a supplier can
+     * make a record arbitrarily large and jsonb has no practical limit. The
+     * stored value is NOT a broken truncated string — an oversized snapshot is
+     * replaced by a valid marker object (with a bounded preview), so consumers
+     * can detect incompleteness. Open question: where the full snapshot should
+     * live instead (see decision log — no-data-loss policy pending).
+     */
+    private const MAX_RAW_PAYLOAD_BYTES = 262_144;
+    private const RAW_PAYLOAD_PREVIEW_BYTES = 4_096;
+
+    /**
      * @param UnitOfWorkInterface<void> $unitOfWork
      */
     public function __construct(
@@ -94,11 +105,42 @@ final class IngestSupplier
 
     private function toSnapshot(NormalizedHotel $hotel): SupplierHotelLinkSnapshot
     {
-        return new SupplierHotelLinkSnapshot(
-            $hotel->supplierCode,
-            $hotel->supplierHotelId,
-            $hotel->rawPayload,
-        );
+        $raw = $hotel->rawPayload;
+
+        try {
+            $encoded = json_encode($raw, JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            $this->logRawTruncated($hotel, 0, $e->getMessage());
+
+            return new SupplierHotelLinkSnapshot($hotel->supplierCode, $hotel->supplierHotelId, [
+                '_truncated' => true,
+                '_reason' => 'not_json_encodable',
+            ]);
+        }
+
+        if (strlen($encoded) <= self::MAX_RAW_PAYLOAD_BYTES) {
+            return new SupplierHotelLinkSnapshot($hotel->supplierCode, $hotel->supplierHotelId, $raw);
+        }
+
+        $this->logRawTruncated($hotel, strlen($encoded));
+
+        return new SupplierHotelLinkSnapshot($hotel->supplierCode, $hotel->supplierHotelId, [
+            '_truncated' => true,
+            '_original_bytes' => strlen($encoded),
+            '_preview' => substr($encoded, 0, self::RAW_PAYLOAD_PREVIEW_BYTES),
+        ]);
+    }
+
+    private function logRawTruncated(NormalizedHotel $hotel, int $originalBytes, ?string $reason = null): void
+    {
+        $this->integrationLogger->warning('Raw supplier snapshot truncated; raw_payload is incomplete', [
+            'supplier_id' => $hotel->supplierCode,
+            'supplier_hotel_id' => $hotel->supplierHotelId,
+            'outcome' => 'raw_truncated',
+            'original_bytes' => $originalBytes,
+            'max_bytes' => self::MAX_RAW_PAYLOAD_BYTES,
+            'reason' => $reason,
+        ]);
     }
 
     /**

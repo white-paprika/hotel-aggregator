@@ -47,6 +47,33 @@ abstract class AbstractPullAdapter
     }
 
     /**
+     * First value of a response header, or null when absent. Safe only after
+     * guardResponse() (error statuses make getHeaders() throw in this
+     * HttpClient version).
+     */
+    protected function firstHeader(ResponseInterface $response, string $name): ?string
+    {
+        $value = $response->getHeaders()[$name][0] ?? null;
+
+        return is_string($value) ? $value : null;
+    }
+
+    /**
+     * Shared supplier timestamp parser (S1/S2/S3 all use the same ISO-8601 UTC
+     * wire format).
+     */
+    protected function parseUpdatedAt(string $value, string $supplierCode): \DateTimeImmutable
+    {
+        $date = \DateTimeImmutable::createFromFormat('Y-m-d\TH:i:s\Z', $value, new \DateTimeZone('UTC'));
+
+        if ($date === false) {
+            throw new SupplierPullFailedException($supplierCode, 'invalid updated_at');
+        }
+
+        return $date;
+    }
+
+    /**
      * @param array<string, mixed> $data
      */
     protected function requireString(array $data, string $key, string $supplierCode): string

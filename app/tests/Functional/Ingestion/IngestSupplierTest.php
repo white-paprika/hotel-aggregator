@@ -88,4 +88,56 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
         self::assertNotFalse($linkFk);
         self::assertNotNull($linkFk);
     }
+
+    public function testOversizedRawSnapshotIsReplacedByAMarkerButTheRecordSurvives(): void
+    {
+        $source = new class implements CatalogSourceInterface {
+            public function pull(?string $cursor = null): \Generator
+            {
+                yield new PullPage([
+                    new NormalizedHotel(
+                        supplierCode: 's1',
+                        supplierHotelId: 'S1-H-000008',
+                        name: 'Blob Hotel',
+                        city: 'Moscow',
+                        address: null,
+                        latitude: '55.7',
+                        longitude: '37.6',
+                        starRating: 4,
+                        description: null,
+                        checkInTime: null,
+                        checkOutTime: null,
+                        photos: [],
+                        amenities: [],
+                        rooms: [],
+                        updatedAt: new \DateTimeImmutable('2026-01-01T00:10:08Z'),
+                        rawPayload: ['supplier_hotel_id' => 'S1-H-000008', 'blob' => str_repeat('x', 300_000)],
+                    ),
+                ], null);
+            }
+        };
+
+        /** @var IngestSupplier $ingest */
+        $ingest = static::getContainer()->get(IngestSupplier::class);
+
+        // The record survives — the link row and the outbox event are written.
+        self::assertSame(1, $ingest->ingest('s1', $source));
+        self::assertSame(1, $this->countRows('supplier_hotel_links'));
+        self::assertSame(1, $this->countRows('outbox_messages'));
+
+        $raw = $this->entityManager->getConnection()->executeQuery(
+            "SELECT raw_payload FROM supplier_hotel_links WHERE supplier_hotel_id = 'S1-H-000008'",
+        )->fetchOne();
+
+        // Valid JSON marker — not a broken truncated string.
+        self::assertIsString($raw);
+        $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+
+        self::assertIsArray($decoded);
+        self::assertTrue($decoded['_truncated']);
+        self::assertGreaterThan(262_144, $decoded['_original_bytes']);
+        self::assertArrayHasKey('_preview', $decoded);
+        self::assertLessThanOrEqual(4_096, strlen($decoded['_preview']));
+        self::assertArrayNotHasKey('blob', $decoded);
+    }
 }

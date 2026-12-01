@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\IngestionFeature\Infrastructure\Adapter;
 
 use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
+use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\API\Service\PullPage;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use Psr\Log\LoggerInterface;
@@ -15,7 +16,7 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
  * document (fine at the sim's scale); the streamed-parse upgrade is a
  * deliberate follow-up, not a Phase 2 blocker.
  */
-final class Supplier2XmlAdapter extends AbstractPullAdapter implements \App\IngestionFeature\API\Service\CatalogSourceInterface
+final class Supplier2XmlAdapter extends AbstractPullAdapter implements CatalogSourceInterface
 {
     private const SUPPLIER = 's2';
 
@@ -110,19 +111,9 @@ final class Supplier2XmlAdapter extends AbstractPullAdapter implements \App\Inge
             photos: [],
             amenities: [],
             rooms: $this->requireListOfObjects($data, 'rooms', self::SUPPLIER),
-            updatedAt: $this->parseUpdatedAt($this->requireString($data, 'updated_at', self::SUPPLIER)),
+            updatedAt: $this->parseUpdatedAt($this->requireString($data, 'updated_at', self::SUPPLIER), self::SUPPLIER),
             rawPayload: $data,
         );
     }
 
-    private function parseUpdatedAt(string $value): \DateTimeImmutable
-    {
-        $date = \DateTimeImmutable::createFromFormat('Y-m-d\TH:i:s\Z', $value, new \DateTimeZone('UTC'));
-
-        if ($date === false) {
-            throw new SupplierPullFailedException(self::SUPPLIER, 'invalid updated_at');
-        }
-
-        return $date;
-    }
 }
