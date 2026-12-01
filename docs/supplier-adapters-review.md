@@ -143,22 +143,20 @@ loss. No action.
 | R2 (`parseUpdatedAt` hoisted) | **done** | now in `AbstractPullAdapter`, signature `(string $value, string $supplierCode)` |
 | R3 (`nextOverlap()` extracted) | **done** | S1 cursor arithmetic is a named invariant now |
 | R4 (`firstHeader()` helper) | **done** | in `AbstractPullAdapter`, used by S1 |
-| S1 (rawPayload cap) | **done (stopgap)** | 256 KiB cap in `IngestSupplier::toSnapshot`; oversized snapshots are replaced by a **valid JSON marker** `{_truncated: true, _original_bytes, _preview}` — never a broken truncated string, so the row stays consumable. Warning `raw_truncated` logged. Functional test added. |
-| S2 (jsonl line-length guard) | **pending** | adapter-side skip for lines > 1 MiB — decide together with the S1 follow-up |
-| O1 (streamed reading) | **pending** | decision-log trigger only |
+| S1 (rawPayload cap) | **superseded** | the 256 KiB marker was a stopgap; replaced by the no-silent-truncation policy — contract + quarantine (S1–S3) and tiered storage (new S4). Plan: `docs/raw-payload-policy-and-tiering-plan.md` |
+| S2 (jsonl line-length guard) | **planned** | folded into Phase A of the policy plan (max line bytes = contract limit → reject + quarantine) |
+| O1 (streamed reading) | **deferred** | revisit during Phase B (S4 pages carry MiB rows) |
 
-## Open question (S1 follow-up)
+## Open question (S1 follow-up) — RESOLVED
 
-The cap **loses the original snapshot** — the marker keeps the row useful but the
-verbatim `raw_payload` is gone. Truncating to a cut string would be corrupt and
-useless, so the stopgap stores metadata instead. To stop losing data entirely,
-pick a policy later:
+The cap lost the original snapshot; the marker kept the row useful but the
+verbatim `raw_payload` was gone. Resolution decided:
 
-- tiered storage: full snapshot to object store / a separate `raw_payloads`
-  table keyed by link id (large rows only);
-- reject-and-refetch: oversize ⇒ terminal failure row (no silent marker), with
-  a reconciliation path;
-- source-side reduction: per-supplier field allowlist so raw payloads never
-  exceed the cap.
+- **No silent truncation, ever** (raw payloads AND event fields) — data is
+  fully stored or loudly rejected into quarantine.
+- **S1–S3**: contract limits + reject + quarantine + reconciliation.
+- **S4 (new supplier)**: legitimately large snapshots → tiered storage
+  (inline ≤ 256 KiB, blob + `raw_payload_ref` above), content-addressed,
+  write-ahead, orphan GC.
 
-Recorded as a decision-log trigger.
+Full step-by-step plan: `docs/raw-payload-policy-and-tiering-plan.md`.

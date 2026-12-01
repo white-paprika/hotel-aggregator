@@ -3,7 +3,34 @@
 > Timestamped, dated decisions with rationale. Newest first. Each entry names: what was decided,
 > why, and **what would change it**. Consult this before reopening a settled question.
 
-## 2026-11-30 — rawPayload cap: 256 KiB marker, not a broken string (stopgap)
+## 2026-11-30 — Policy: no silent truncation; contract + quarantine + S4 tiered storage
+
+**Decided.** Supersedes the 256 KiB stopgap below. From now on nothing is silently
+truncated — neither the raw snapshot nor the normalized event fields. Two mechanisms:
+
+1. **Contract + loud rejection (S1–S3):** per-supplier hard limits (record/line bytes,
+   field lengths, collection counts); a violation is a supplier bug → the record is
+   rejected **before** the page transaction, the full raw body is written to a
+   quarantine store (minio object + slim `raw_quarantine` index row), counted
+   (`ingestion.quarantined`) and logged (`raw_rejected` + reason_code + sha256).
+   The `_truncated` marker and `capDescription`/`capPhotos` are removed.
+2. **Tiered storage (new S4 supplier):** S4 legitimately allows huge raw snapshots;
+   snapshots ≤ 256 KiB stay inline in `raw_payload`, larger ones are stored as
+   content-addressed zstd blobs (sha256 key) with `raw_payload_ref {object_key,
+   size_bytes, sha256}` on the link row. Write-ahead (blob PUT first — idempotent by
+   hash), orphan GC job, lazy read — the hot path never touches blobs.
+
+Full step-by-step plan: `docs/raw-payload-policy-and-tiering-plan.md`.
+
+**Why.** The stopgap was honest about losing data but silent truncation (or its marker
+equivalent) is never acceptable in production: plausible-but-corrupt data is worse than
+missing data. Quarantine makes rejection actionable; tiering keeps large-but-legitimate
+payloads out of Postgres WAL/backups while retaining them fully.
+
+**What would change it.** A real S1–S3 supplier whose contract must allow large records
+would move it to the tiered path (like S4) instead of raising the reject limit.
+
+## 2026-11-30 — rawPayload cap: 256 KiB marker, not a broken string (stopgap — SUPERSEDED)
 
 **Decided.** `IngestSupplier::toSnapshot` caps the raw supplier snapshot at 256 KiB
 (`MAX_RAW_PAYLOAD_BYTES`). An oversized snapshot is replaced by a **valid JSON marker**
@@ -20,6 +47,7 @@ no-data-loss policy before any real supplier connects: (a) tiered storage (full 
 into a separate table/object store for oversized rows), (b) reject-and-refetch semantics
 with a reconciliation path, or (c) per-supplier field allowlists so snapshots never exceed
 the cap. See `docs/supplier-adapters-review.md` §Open question.
+→ **Superseded by the 2026-11-30 policy entry above** (contract + quarantine + tiering).
 
 ## 2026-11-30 — Supplier adapters review applied (R1–R4, S1 stopgap)
 

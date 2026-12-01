@@ -1,0 +1,159 @@
+# Raw Payload Policy & Tiered Storage Plan
+
+> Step-by-step plan for review. Supersedes the S1 stopgap (256 KiB marker) from
+> `docs/supplier-adapters-review.md` and answers the open question there.
+> Nothing here is implemented yet — it is the working plan.
+
+## 0. Policy (decided)
+
+1. **No silent truncation anywhere** — neither the raw snapshot (`raw_payload`)
+   nor the normalized event fields (`description`, `photos`). A supplier value
+   is either stored fully or **loudly rejected**: quarantined, counted, logged.
+2. **Contract first.** Each supplier contract defines hard limits (record bytes,
+   line bytes, field lengths, collection counts). A violation is a *supplier
+   bug*, not a storage problem — the aggregator does not adapt, it surfaces.
+3. **Tiered storage only for suppliers whose contract legitimately allows huge
+   payloads.** S1–S3 contracts stay small (reject beyond limits); a new **S4**
+   exists precisely to exercise the hot/cold split (normal snapshots inline,
+   huge ones as blobs + ref).
+
+This replaces the previous "cap at the normalization point" idea: the C4 point
+becomes **validate at the normalization point** — caps become contract
+violations.
+
+---
+
+## Phase A — Contract enforcement + quarantine for S1–S3 (removes the stopgap)
+
+### A1. Infra: minio (S3-compatible)
+- Add `minio` to `compose.yaml` + `compose.prod.yaml` (single node, dev creds,
+  buckets `ingestion-quarantine` and — later — `supplier-blobs`).
+- Env: `S3_ENDPOINT`, `S3_KEY`, `S3_SECRET`, `S3_REGION`.
+- Rationale vs MongoDB: one object store serves BOTH quarantine and S4 blobs;
+  no second database technology. (Fallback if you prefer zero new infra:
+  quarantine table in Postgres — but then Phase B needs minio anyway.)
+
+### A2. Quarantine: port + slim index + store
+- `Shared` port `QuarantineStoreInterface`:
+  `persist(QuarantinedRecord $record): QuarantinedRecordRef` (writes the full
+  raw body as an object) and `markResolved(...)` semantics.
+- Object layout: `s{1..3}/{YYYYMMDD}/{sha256}.json` — content-addressed,
+  immutable, deduped.
+- Slim Postgres index table `raw_quarantine` (query/reconciliation surface):
+  `id, supplier_code, supplier_hotel_id, reason_code, object_key, size_bytes,
+  sha256, occurred_at, resolved_at`. The blob body itself never enters Postgres.
+- Minio adapter implements the port (one HTTP client class, both buckets).
+
+### A3. Per-supplier contract
+- `IngestionFeature\Domain\SupplierContract` value object per supplier:
+  `max_record_bytes`, `max_line_bytes` (S1 jsonl), `max_description_chars`,
+  `max_photos`, `max_photo_url_chars`, `max_rooms`, `max_room_type_name_chars`.
+- Defined as constants/config per supplier (`s1`/`s2`/`s3`), validated at the
+  normalization point in `IngestSupplier` (single choke point for all adapters).
+
+### A4. Replace every silent path with reject + quarantine
+- Remove `IngestSupplier::toSnapshot`'s 256 KiB marker (`_truncated`/`_preview`)
+  and `logRawTruncated` — the stopgap goes away entirely.
+- Remove `capDescription`/`capPhotos` truncation from `toEvent` — replaced by
+  contract validation: on violation, the **record is rejected**:
+  - no link row, no outbox event (nothing half-written — reject before the
+    page transaction),
+  - full raw line written to quarantine (object + `raw_quarantine` row),
+  - metric `ingestion.quarantined` + log outcome `raw_rejected` with
+    `reason_code` + `sha256`,
+  - the rest of the page continues (per-record isolation stays).
+- Adapter-level S2 guard folds into this: an oversized jsonl *line* is the
+  same violation path (the adapter already skips malformed lines — now the
+  reject path is uniform: normalize-level contract + quarantine).
+- `onboard()` note: unchanged — `attachCanonical` still receives the link's
+  payload; nothing fetches blobs on the hot path.
+
+### A5. Tests
+- Unit: contract validator matrix (each limit, boundary ±1), quarantine ref
+  shape.
+- Functional: oversized S1 record → `raw_quarantine` row + object exist, zero
+  link/outbox/canonical rows for it; a compliant record still flows; photo/
+  description violations rejected the same way.
+
+### A6. Docs
+- `docs/suppliers.md`: contract limits per supplier (§ rate/limits section).
+- Decision-log entry: "no silent truncation" policy; stopgap superseded.
+
+---
+
+## Phase B — Supplier 4 (normal hot + huge tiered) and blob storage
+
+### B1. `supplier4-sim` (new, hand-rolled like S1–S3)
+- Same skeleton (middleware, admin, idempotency); port **8085**; own
+  `supplier4` database on `supplier-db`; fixtures: ~90% normal hotels (snapshot
+  ≤ 256 KiB), ~10% "rich" hotels whose raw snapshot is 5–10 MiB (embedded media
+  blobs in the payload). Delivery: scroll or jsonl — pick one (jsonl keeps
+  parity with S1; scroll would re-exercise the cursor).
+- Contract: S4 **legitimately** allows large records (that is the point of S4)
+  but still has a hard `max_record_bytes` (e.g. 16 MiB) — above that it too is
+  rejected into quarantine (same Phase A path).
+
+### B2. Schema
+- Migration: `supplier_hotel_links.raw_payload` stays `jsonb` (nullable when
+  tiered), new `raw_payload_ref` `jsonb` nullable:
+  `{object_key: string, size_bytes: int, sha256: string, compressed: bool}`.
+- Invariant: exactly one of `raw_payload` / `raw_payload_ref` is non-null.
+
+### B3. Write path (write-ahead, idempotent, content-addressed)
+- `IngestSupplier::toSnapshot`: measure `strlen(json_encode(rawPayload))`.
+  - ≤ 256 KiB → inline `raw_payload` (today's path);
+  - > 256 KiB → `BlobStore::put(supplier-blobs, sha256(content), zstd(content))`
+    **first** (content-addressed ⇒ idempotent), then the snapshot carries the
+    ref; the page transaction commits the link row with the ref.
+- Crash semantics: blob written but row not committed ⇒ orphan blob → GC;
+  row committed but blob PUT failed ⇒ the PUT is in the retry path before the
+  transaction, so the row can never reference a missing blob.
+- Compression: zstd on the blob (jsonb/TOAST compresses poorly; we also keep
+  multi-MiB values out of Postgres WAL/backups entirely).
+
+### B4. Read path
+- Hot path never touches blobs: the writer builds canonical rows from the
+  normalized event; `attachCanonical`'s INSERT value is inert for tiered rows
+  (the pull already owns the link row — ON CONFLICT wins, raw fields untouched).
+- Audit/rediff/troubleshooting: lazy `BlobStore::get(object_key)` via a small
+  `RawSnapshotReader` service; `SupplierHotelLinkState` grows
+  `rawPayloadRef: ?RawPayloadRef`.
+
+### B5. GC + reconciliation
+- `ingestion:blob-gc` command: list bucket, delete objects whose sha256 is not
+  referenced by any link/ref row for > N days (orphans from crashed writes).
+- Quarantine reconciliation (from Phase A): job retries rejected records after
+  supplier fixes; on success marks `raw_quarantine.resolved_at` and optionally
+  deletes the object.
+
+### B6. Tests
+- Unit: threshold boundary, ref shape, sha256/zstd roundtrip.
+- Functional: S4 page with both record classes → inline row + ref row; GC
+  removes an orphan but keeps a referenced blob; quarantine rejects a > max
+  record.
+
+### B7. Docs + decision-log
+- `docs/suppliers.md`: S4 contract row.
+- Decision-log: tiered-storage design (content addressing, write-ahead, GC).
+
+---
+
+## C. Adjusted pending items (replacing the old O1/S1/S2 statuses)
+
+| Old item | New status |
+|---|---|
+| S1 (256 KiB marker stopgap) | **superseded** — removed in A4; replaced by contract + quarantine |
+| S2 (jsonl line guard) | **folded into Phase A** (A3/A4 — max line bytes is part of the contract) |
+| O1 (streamed jsonl reading) | **still deferred** — becomes relevant in Phase B (S4 pages with MiB rows); revisit during B1 |
+| L4 (DB role split) | unchanged, still an open trigger |
+| Event caps (`capDescription`/`capPhotos`) | **removed in A4** — same reject policy as raw payload ("including events?" → yes) |
+
+## D. Open questions for review
+1. Quarantine store: minio (recommended — doubles as the S4 blob store) vs a
+   Postgres-only table (zero new infra, but Phase B needs minio anyway)?
+2. Reject granularity: whole record (recommended — simplest, matches
+   "supplier bug") vs field-level drop (e.g. drop only the oversized photo)?
+3. S4 delivery mode: jsonl (parity with S1) or scroll (re-exercise cursor)?
+4. Inline threshold: 256 KiB (matches today's stopgap) — keep or adjust?
+5. Implementation order: A fully first, then B — or A2/A3/A4 first and B in
+   parallel after (they share the minio client + contract validator)?
