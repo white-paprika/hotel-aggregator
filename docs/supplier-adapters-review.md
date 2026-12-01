@@ -145,7 +145,7 @@ loss. No action.
 | R4 (`firstHeader()` helper) | **done** | in `AbstractPullAdapter`, used by S1 |
 | S1 (rawPayload cap) | **superseded** | the 256 KiB marker was a stopgap; replaced by the no-silent-truncation policy — contract + quarantine (S1–S3) and tiered storage (new S4). Plan: `docs/raw-payload-policy-and-tiering-plan.md` |
 | S2 (jsonl line-length guard) | **planned** | folded into Phase A of the policy plan (max line bytes = contract limit → reject + quarantine) |
-| O1 (streamed reading) | **deferred** | revisit during Phase B (S4 pages carry MiB rows) |
+| O1 (streamed reading) | **planned in A7** | S2 XML streaming + chunked pages are now scoped (see policy plan §A7); S1 jsonl line streaming stays deferred |
 
 ## Open question (S1 follow-up) — RESOLVED
 

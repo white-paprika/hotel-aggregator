@@ -86,22 +86,52 @@ violations.
 - `docs/suppliers.md`: contract limits per supplier (§ rate/limits section).
 - Decision-log entry: "no silent truncation" policy; stopgap superseded.
 
-### A7. S2: chunked pages (scale fix, same workstream)
-- S2 is the odd one out: one-shot XML, **one `PullPage` for the whole
-  document**. Two scale problems at contract size (tens of thousands):
-  1. Memory: `getContent()` string + SimpleXML DOM + the full normalized array
-     exist simultaneously.
-  2. **Postgres bind limit**: the page transaction issues two multi-VALUES
-     inserts (link = 8 params/row, outbox = 4 params/row) — one statement
-     exceeds the 65535-parameter ceiling at ~8.2k hotels, so the pull would
-     hard-fail at contract scale today (works at demo scale because we seed
-     100).
-- Change: S2 yields **multiple `PullPage`s per document** (e.g. 1000 records
-  each, `nextCursor` always null — cursor persistence no-ops on null). Reuses
-  the existing per-page transaction machinery; each transaction stays
-  bounded (~12k params) and the peak memory drops to "page + DOM".
-- The full streaming upgrade (XMLReader, no DOM at all) stays deferred with a
-  trigger: real S2-scale dumps in load testing.
+### A7. S2: streamed parse + chunked pages (not deferred — load-test-ready)
+
+**Problem recap.** S2 is one-shot XML and today yields **one `PullPage` for the
+whole document**, which breaks three ways at contract scale (tens of thousands):
+
+1. Memory: `getContent()` string + SimpleXML DOM + the full normalized array
+   exist simultaneously.
+2. **Postgres bind ceiling**: the page transaction issues two multi-VALUES
+   inserts (link = 8 params/row, outbox = 4 params/row) — one statement
+   exceeds the 65535-parameter limit at ~8.2k hotels. Works at demo scale
+   (100 seeded), hard-fails at contract scale.
+3. Nothing is bounded anywhere (DOM, page array, transaction).
+
+**Decision.** Streaming is **not deferred** (load tests are coming; the result
+must be production-shaped). The old "streamed-parse upgrade" trigger is
+consumed here — O1 now applies only to S1 jsonl line streaming.
+
+**Design.**
+
+- **Streamed pull-parse**: request with `'buffer' => false`, read via
+  `$response->toStream()` + `XMLReader::fromStream()`. Iterate `read()`; for
+  each `<hotel>` element take `readOuterXml()` → `simplexml_load_string()` per
+  record — bounded per-record memory, no DOM, no full-body string.
+- **Malformed/truncated detection**: `libxml_use_internal_errors(true)`
+  (restore the previous setting afterwards); if the stream ends with a libxml
+  error, throw `SupplierPullFailedException` — a partial parse must never look
+  like a successful pull.
+- **Chunked pages**: yield one `PullPage` per 1000 records (`nextCursor` always
+  null; `persistCursor` already no-ops on null). Page transactions stay
+  bounded (~12k params, far below 65535) and the page array peaks at 1000.
+- **New port capability — `CatalogSourceInterface::isSingleRequest(): bool`**
+  (default `false` in `AbstractPullAdapter`; S2 overrides `true`): S2's pages
+  do **not** correspond to HTTP requests, so the rate-limiter decorator's
+  one-token-per-page assumption would stall the pull (S2 cadence = 1 req per
+  10 min → one page per window). With the flag, the decorator reserves exactly
+  **one token per pull** for single-request sources; S1/S3 keep per-page
+  tokens. Documented on the port (a decorator must be able to distinguish
+  "page = request" from "page = slice of one request").
+
+**Tests.** Adapter unit (MockResponse + `toStream()`), decorator unit
+(single-request case: N pages, exactly one token), functional via the real S2
+sim at demo scale, and a large-fixture run (10k+) proving chunking under the
+bind ceiling.
+
+**O1 note.** S1 jsonl line-streaming remains deferred — per-page buffering at
+1000 lines is already bounded; only S2 needed full streaming.
 
 ---
 
@@ -168,7 +198,7 @@ violations.
 |---|---|
 | S1 (256 KiB marker stopgap) | **superseded** — removed in A4; replaced by contract + quarantine |
 | S2 (jsonl line guard) | **folded into Phase A** (A3/A4 — max line bytes is part of the contract) |
-| O1 (streamed jsonl reading) | **still deferred** — becomes relevant in Phase B (S4 pages with MiB rows); revisit during B1 |
+| O1 (S1 jsonl line streaming) | **still deferred** — S1 pages are bounded already; S2's XML streaming is now scoped in A7 |
 | L4 (DB role split) | unchanged, still an open trigger |
 | Event caps (`capDescription`/`capPhotos`) | **removed in A4** — same reject policy as raw payload ("including events?" → yes) |
 

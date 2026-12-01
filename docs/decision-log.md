@@ -3,6 +3,28 @@
 > Timestamped, dated decisions with rationale. Newest first. Each entry names: what was decided,
 > why, and **what would change it**. Consult this before reopening a settled question.
 
+## 2026-11-30 — S2 streaming is not deferred: A7 covers streamed parse + chunked pages
+
+**Decided.** The "streamed-parse upgrade, deliberate follow-up" for S2 is retired: load
+tests are coming and the result must be production-shaped. Plan §A7 now includes:
+
+- **XMLReader pull-parse** over `'buffer' => false` + `toStream()`; one hotel element at a
+  time via `readOuterXml()` — no DOM, no full-body string; libxml error detection so a
+  truncated/malformed document fails the pull instead of silently yielding a partial parse.
+- **Chunked pages**: one `PullPage` per 1000 records — bounded page transactions, under the
+  Postgres 65535-parameter ceiling (~8.2k hotels would exceed it today).
+- **New port capability `CatalogSourceInterface::isSingleRequest(): bool`** (default false,
+  S2 true): S2 pages are slices of one HTTP request, so the rate-limiter decorator's
+  one-token-per-page assumption would otherwise stall the pull at S2's 1-req/10-min cadence.
+  Single-request sources reserve exactly one token per pull; S1/S3 keep per-page tokens.
+
+**Why.** S2 is the only supplier whose pages don't map to HTTP requests; the decorator
+assumption "page ⇒ request" had to become an explicit, documented port capability.
+
+**What would change it.** A third delivery mode (e.g. a websocket/event-stream supplier)
+would revisit the capability name — maybe replace the bool with a small `RequestShape`
+enum. S1 jsonl line streaming remains deferred (bounded already).
+
 ## 2026-11-30 — Policy: no silent truncation; contract + quarantine + S4 tiered storage
 
 **Decided.** Supersedes the 256 KiB stopgap below. From now on nothing is silently
