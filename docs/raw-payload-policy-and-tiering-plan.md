@@ -66,6 +66,10 @@ violations.
 - Adapter-level S2 guard folds into this: an oversized jsonl *line* is the
   same violation path (the adapter already skips malformed lines — now the
   reject path is uniform: normalize-level contract + quarantine).
+- **S2 sizing**: the "record" for an XML supplier is the hotel element —
+  measured as `$hotelNode->asXML()` byte length (also the exact string written
+  to quarantine); field/count limits are checked on the normalized array as
+  for the other suppliers.
 - `onboard()` note: unchanged — `attachCanonical` still receives the link's
   payload; nothing fetches blobs on the hot path.
 
@@ -75,10 +79,29 @@ violations.
 - Functional: oversized S1 record → `raw_quarantine` row + object exist, zero
   link/outbox/canonical rows for it; a compliant record still flows; photo/
   description violations rejected the same way.
+- S2: an oversized hotel element (`asXML()` > max_record_bytes) → quarantined
+  whole, the rest of the document still ingests.
 
 ### A6. Docs
 - `docs/suppliers.md`: contract limits per supplier (§ rate/limits section).
 - Decision-log entry: "no silent truncation" policy; stopgap superseded.
+
+### A7. S2: chunked pages (scale fix, same workstream)
+- S2 is the odd one out: one-shot XML, **one `PullPage` for the whole
+  document**. Two scale problems at contract size (tens of thousands):
+  1. Memory: `getContent()` string + SimpleXML DOM + the full normalized array
+     exist simultaneously.
+  2. **Postgres bind limit**: the page transaction issues two multi-VALUES
+     inserts (link = 8 params/row, outbox = 4 params/row) — one statement
+     exceeds the 65535-parameter ceiling at ~8.2k hotels, so the pull would
+     hard-fail at contract scale today (works at demo scale because we seed
+     100).
+- Change: S2 yields **multiple `PullPage`s per document** (e.g. 1000 records
+  each, `nextCursor` always null — cursor persistence no-ops on null). Reuses
+  the existing per-page transaction machinery; each transaction stays
+  bounded (~12k params) and the peak memory drops to "page + DOM".
+- The full streaming upgrade (XMLReader, no DOM at all) stays deferred with a
+  trigger: real S2-scale dumps in load testing.
 
 ---
 
