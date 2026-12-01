@@ -52,7 +52,7 @@ This whole folder is **one private monorepo** (`white-paprika/hotel-aggregator` 
 
 ## 4. The three suppliers (contract summary — details in `docs/suppliers.md`)
 
-All three are **PHP 8.3 + FrankenPHP** HTTP simulators, each with an **admin panel** (`/admin/simulate`, `/admin/state`, `/admin/reset`) for failure injection, and structured JSON logs to stderr (`supplier_id`, `endpoint`, `outcome`). All require `Authorization: Bearer <token>` on business routes; admin routes are unauthenticated.
+All three are **PHP 8.5 + FrankenPHP** HTTP simulators, each with an **admin panel** (`/admin/simulate`, `/admin/state`, `/admin/reset`) for failure injection, and structured JSON logs to stderr (`supplier_id`, `endpoint`, `outcome`). All require `Authorization: Bearer <token>` on business routes; admin routes are unauthenticated.
 
 | | Supplier 1 | Supplier 2 | Supplier 3 |
 |---|---|---|---|
@@ -131,14 +131,27 @@ docker compose exec supplier2-sim php bin/generate-fixtures supplier2 --hotels=1
 docker compose exec supplier3-sim php bin/generate-fixtures supplier3 --hotels=5000
 ```
 
-App (`app/`) — Symfony 7.4:
+App (`app/`) — Symfony 7.4, **requires PHP 8.5** (`XMLReader::fromStream()`):
 ```bash
 # health check (aggregator on :8084)
 curl localhost:8084/health    # -> 200 {"status":"ok","checks":{"db":"ok"}}
 
-# tests (unit = no infra; functional boots the kernel against SQLite locally)
-cd app && composer test        # full suite
+# tests — run in the 8.5 image (the host may still be on 8.3, where
+# XMLReader::fromStream does not exist; the image is the source of truth)
+docker run --rm -v "$(pwd)":/app -w /app hotels-aggregator-pet-project-aggregator-worker:latest php vendor/bin/phpstan analyse --no-progress --memory-limit=1G
+docker run --rm -v "$(pwd)":/app -w /app hotels-aggregator-pet-project-aggregator-worker:latest php bin/phpunit --testsuite unit
+
+# on a PHP 8.5 host these also work directly:
+cd app && composer test        # phpstan + full suite
 cd app && composer test-unit   # unit only (no DB/Redis)
+```
+
+Functional suite needs real Postgres + Redis + minio (Docker):
+```bash
+docker run --rm --network hotels-aggregator-pet-project_default -v "$(pwd)":/app -w /app \
+  -e APP_ENV=test -e DATABASE_URL="postgresql://app:app@app-db:5432/app_test?serverVersion=16&charset=utf8" \
+  -e REDIS_URL=redis://redis:6379 -e LOCK_DSN=redis://redis:6379 \
+  hotels-aggregator-pet-project-aggregator-worker:latest php bin/phpunit --testsuite functional
 ```
 
 Local dev of one sim (needs Postgres + Redis on the host):
@@ -162,18 +175,18 @@ docker network create st && docker run -d --name st-pg --network st -e POSTGRES_
   && docker run --rm --network st -v "$(pwd)":/app -w /app \
        -e DATABASE_URL=postgresql://suppliers:suppliers@st-pg:5432/supplierN \
        -e SUPPLIER{n}_REDIS_URL=tcp://st-rd:6379 \
-       php:8.3-cli bash -lc "apt-get update -qq && apt-get install -y -qq libpq-dev && docker-php-ext-install pdo_pgsql && php vendor/bin/phpunit"
+       php:8.5-cli bash -lc "apt-get update -qq && apt-get install -y -qq libpq-dev && docker-php-ext-install pdo_pgsql && php vendor/bin/phpunit"
 ```
 
 Test counts at last full run: **S1 = 42, S2 = 54, S3 = 45** (all green).
 
 ## 9. Conventions & gotchas
 
-**App (`app/`):** Symfony 7.4, PHP 8.3, `declare(strict_types=1)`, PSR-4 `App\` → `src/`. DDD layering per feature (`API`/`Application`/`Domain`/`Infrastructure`); Domain must have zero framework deps. Doctrine entities live in `Infrastructure/Persistence/Doctrine/Entity` (not `src/Entity`).
+**App (`app/`):** Symfony 7.4, PHP 8.5, `declare(strict_types=1)`, PSR-4 `App\` → `src/`. DDD layering per feature (`API`/`Application`/`Domain`/`Infrastructure`); Domain must have zero framework deps. Doctrine entities live in `Infrastructure/Persistence/Doctrine/Entity` (not `src/Entity`).
 
 **Sims (hand-rolled, NOT reused by `app/`):**
 
-- PHP 8.3, `declare(strict_types=1)`, no framework — hand-rolled Router/Request/Response + middleware pipeline.
+- PHP 8.5, `declare(strict_types=1)`, no framework — hand-rolled Router/Request/Response + middleware pipeline.
 - Deterministic fixtures via `crc32` (ids, names, stars, capacity, `rooms_count`, prices, `updated_at`, coordinates). Booking refs are random (`S1-BK-`/`S2-BK-`/`S3-BK-` + hex).
 - Money = decimal strings (`"8500.00"`), currency `RUB`; instants = ISO-8601 UTC; dates `YYYY-MM-DD`.
 - Middleware order (all sims): `Error → Auth → ErrorSim → Deadline → RateLimit → handler`. Admin bypasses auth/error-sim/deadline/rate-limit.

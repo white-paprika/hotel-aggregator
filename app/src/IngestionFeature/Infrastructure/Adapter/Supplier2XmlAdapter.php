@@ -17,12 +17,10 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
  * HTTP request per pull (isSingleRequest), parsed record by record, yielded
  * in bounded pages of PAGE_SIZE.
  *
- * Streaming shape (memory-bounded, no DOM):
- *   request with 'buffer' => false → toStream() → spool to a local temp file
- *   (incremental, never in memory) → XMLReader::open() pull-parses the spool,
- *   one <hotel> subtree at a time via readOuterXml(). The spool exists
- *   because PHP < 8.4 has no XMLReader::fromStream(); it is NOT a staging
- *   store — the file is deleted at the end of the pull (decision-log).
+ * Streaming shape (memory-bounded, no DOM): request with 'buffer' => false →
+ * toStream() → XMLReader::fromStream() pull-parses the response stream
+ * directly, one <hotel> subtree at a time via readOuterXml(). PHP 8.5 —
+ * no spool, no staging.
  *
  * Failure semantics: a malformed/truncated document ends the parse with a
  * libxml error → the pull throws. Pages yielded BEFORE the malformed tail
@@ -55,76 +53,55 @@ final class Supplier2XmlAdapter extends AbstractPullAdapter implements CatalogSo
             throw new SupplierPullFailedException(self::SUPPLIER, 'HTTP client does not support streamed responses');
         }
 
-        $path = tempnam(sys_get_temp_dir(), 's2-dump-');
-        if ($path === false) {
-            throw new SupplierPullFailedException(self::SUPPLIER, 'cannot create spool file for the XML dump');
-        }
+        // PHP 8.4+ signature: fromStream(): static — it returns an XMLReader
+        // for any stream (a non-stream raises TypeError); parse failures
+        // surface during read() and are caught by the libxml error check.
+        $reader = \XMLReader::fromStream($response->toStream(false));
 
-        $spool = fopen($path, 'w+b');
-        if ($spool === false) {
-            @unlink($path);
-            throw new SupplierPullFailedException(self::SUPPLIER, 'cannot open spool file for the XML dump');
-        }
+        $previous = libxml_use_internal_errors(true);
 
         try {
-            $copied = stream_copy_to_stream($response->toStream(false), $spool);
-            if ($copied === false) {
-                throw new SupplierPullFailedException(self::SUPPLIER, 'failed to spool the XML dump');
+            $page = [];
+            while ($reader->read()) {
+                if ($reader->nodeType !== \XMLReader::ELEMENT || $reader->name !== 'hotel') {
+                    continue;
+                }
+
+                $element = $reader->readOuterXml();
+                $node = simplexml_load_string($element);
+
+                if ($node === false) {
+                    continue; // readOuterXml yields well-formed subtrees; defensive only
+                }
+
+                try {
+                    $page[] = $this->normalize($this->hotelToArray($node), $element);
+                } catch (\Throwable $e) {
+                    $this->integrationLogger->warning('invalid hotel record skipped', [
+                        'supplier_id' => self::SUPPLIER,
+                        'reason' => $e->getMessage(),
+                    ]);
+                }
+
+                if (count($page) >= self::PAGE_SIZE) {
+                    yield new PullPage($page, null);
+                    $page = [];
+                }
             }
 
-            $reader = \XMLReader::open($path);
-            if ($reader === false) {
+            // A stream that ends with a libxml error is malformed or was
+            // cut off mid-document — never report partial success silently.
+            if (libxml_get_last_error() !== false) {
                 throw new SupplierPullFailedException(self::SUPPLIER, 'malformed XML document');
             }
 
-            $previous = libxml_use_internal_errors(true);
-
-            try {
-                $page = [];
-                while ($reader->read()) {
-                    if ($reader->nodeType !== \XMLReader::ELEMENT || $reader->name !== 'hotel') {
-                        continue;
-                    }
-
-                    $element = $reader->readOuterXml();
-                    $node = simplexml_load_string($element);
-
-                    if ($node === false) {
-                        continue; // readOuterXml yields well-formed subtrees; defensive only
-                    }
-
-                    try {
-                        $page[] = $this->normalize($this->hotelToArray($node), $element);
-                    } catch (\Throwable $e) {
-                        $this->integrationLogger->warning('invalid hotel record skipped', [
-                            'supplier_id' => self::SUPPLIER,
-                            'reason' => $e->getMessage(),
-                        ]);
-                    }
-
-                    if (count($page) >= self::PAGE_SIZE) {
-                        yield new PullPage($page, null);
-                        $page = [];
-                    }
-                }
-
-                // A stream that ends with a libxml error is malformed or was
-                // cut off mid-document — never report partial success silently.
-                if (libxml_get_last_error() !== false) {
-                    throw new SupplierPullFailedException(self::SUPPLIER, 'malformed XML document');
-                }
-
-                if ($page !== []) {
-                    yield new PullPage($page, null);
-                }
-            } finally {
-                $reader->close();
-                libxml_use_internal_errors($previous);
-                libxml_clear_errors();
+            if ($page !== []) {
+                yield new PullPage($page, null);
             }
         } finally {
-            fclose($spool);
-            @unlink($path);
+            $reader->close();
+            libxml_use_internal_errors($previous);
+            libxml_clear_errors();
         }
     }
 

@@ -3,6 +3,27 @@
 > Timestamped, dated decisions with rationale. Newest first. Each entry names: what was decided,
 > why, and **what would change it**. Consult this before reopening a settled question.
 
+## 2026-12-01 — PHP 8.3 → 8.5: security window closed; spool retired
+
+**Decided.** All four Dockerfiles move to `dunglas/frankenphp:1-php8.5` (host PHP stays
+8.3 — Ubuntu 24.04 has no 8.5 packages without a PPA, so phpstan/unit run inside the 8.5
+image, documented in AGENTS §8; CI runs on 8.5). The S2 temp-file spool is **removed**:
+`Supplier2XmlAdapter` now feeds `XMLReader::fromStream($response->toStream(false))`
+directly — the response stream is pull-parsed with no intermediate file.
+
+**Why.** PHP 8.3's security window ended 2026-11 — staying on it weakens the
+production-ready story; 8.5 is the mature n-1 choice (security until 2029). The A7
+"spool exists because PHP < 8.4 has no XMLReader::fromStream()" trigger is now consumed.
+
+**Verified on 8.5:** phpstan level 9 clean, unit 105/294, functional 21/126 (Postgres +
+Redis + minio), sim unit suites (20/27/21), live S2 streamed pull green, all containers
+healthy. `XMLReader::fromStream(): static` never returns null — parse failures surface
+during `read()` and are caught by the libxml error check (the old `=== false` guard was
+dead code on 8.5).
+
+**What would change it.** Evaluate 8.6 after its first few patch releases (extension
+builds + FrankenPHP tag maturity); the sims and CI follow the same image bump.
+
 ## 2026-11-30 — Phase A implemented: contract + quarantine + S2 streaming (plan §A1–A7)
 
 **Decided / shipped.** The no-silent-truncation policy is now code:
