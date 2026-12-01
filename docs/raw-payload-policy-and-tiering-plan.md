@@ -1,8 +1,9 @@
 # Raw Payload Policy & Tiered Storage Plan
 
-> Step-by-step plan for review. Supersedes the S1 stopgap (256 KiB marker) from
-> `docs/supplier-adapters-review.md` and answers the open question there.
-> Nothing here is implemented yet — it is the working plan.
+> Step-by-step plan, all open questions resolved (§D). Supersedes the S1
+> stopgap (256 KiB marker) from `docs/supplier-adapters-review.md` and answers
+> the open question there. Not implemented yet — Phase A is the next workstream,
+> A fully first, then B.
 
 ## 0. Policy (decided)
 
@@ -87,8 +88,8 @@ violations.
 - Same skeleton (middleware, admin, idempotency); port **8085**; own
   `supplier4` database on `supplier-db`; fixtures: ~90% normal hotels (snapshot
   ≤ 256 KiB), ~10% "rich" hotels whose raw snapshot is 5–10 MiB (embedded media
-  blobs in the payload). Delivery: scroll or jsonl — pick one (jsonl keeps
-  parity with S1; scroll would re-exercise the cursor).
+  blobs in the payload). Delivery: **jsonl** (decided — parity with S1; the
+  scroll path is already exercised by S3).
 - Contract: S4 **legitimately** allows large records (that is the point of S4)
   but still has a hard `max_record_bytes` (e.g. 16 MiB) — above that it too is
   rejected into quarantine (same Phase A path).
@@ -148,12 +149,19 @@ violations.
 | L4 (DB role split) | unchanged, still an open trigger |
 | Event caps (`capDescription`/`capPhotos`) | **removed in A4** — same reject policy as raw payload ("including events?" → yes) |
 
-## D. Open questions for review
-1. Quarantine store: minio (recommended — doubles as the S4 blob store) vs a
-   Postgres-only table (zero new infra, but Phase B needs minio anyway)?
-2. Reject granularity: whole record (recommended — simplest, matches
-   "supplier bug") vs field-level drop (e.g. drop only the oversized photo)?
-3. S4 delivery mode: jsonl (parity with S1) or scroll (re-exercise cursor)?
-4. Inline threshold: 256 KiB (matches today's stopgap) — keep or adjust?
-5. Implementation order: A fully first, then B — or A2/A3/A4 first and B in
-   parallel after (they share the minio client + contract validator)?
+## D. Open questions — RESOLVED (2026-11-30)
+
+1. Quarantine store: **minio** (doubles as the S4 blob store). ✓
+2. Reject granularity: **whole record** — simplest, matches "supplier bug". ✓
+3. S4 delivery mode: **jsonl** (parity with S1; the scroll path is already
+   exercised by S3). ✓
+4. Inline threshold: **256 KiB** (kept). ✓
+5. Implementation order: **Phase A fully first, then Phase B** — nothing of B
+   starts until A5/A6 (tests + docs) is green and committed. ✓
+
+Consequences baked into the plan:
+- Phase A is the immediate next workstream (A1→A6 in order); Phase B items are
+  explicitly blocked on A being committed.
+- B1 (S4 sim) is a jsonl dump supplier, not scroll.
+- No Postgres-only quarantine fallback — minio is the quarantine and blob
+  backend; the `raw_quarantine` table stays an index only.
