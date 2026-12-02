@@ -1,0 +1,29 @@
+{
+  "name": "hotels-aggregator/supplier4-sim",
+  "description": "HTTP simulator of Supplier 4: a jsonl catalog with legitimately huge records (~10% 5-10 MiB media). Ingestion-only for Phase B; booking endpoints are a documented follow-up.",
+  "type": "project",
+  "require": {
+    "php": ">=8.3",
+    "predis/predis": "^2.0"
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^11.5"
+  },
+  "autoload": {
+    "psr-4": {
+      "Supplier4Sim\\": "src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "Supplier4Sim\\Tests\\": "tests/"
+    }
+  },
+  "scripts": {
+    "test": "phpunit",
+    "test-unit": "phpunit --testsuite unit"
+  },
+  "config": {
+    "sort-packages": true
+  }
+}

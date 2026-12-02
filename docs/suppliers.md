@@ -120,6 +120,9 @@ Cancelling releases all room/date calendar locks. A second cancel (new key) → 
 #### `GET /dump/hotels.jsonl`
 
 - `Content-Type: application/x-ndjson`, one hotel per line. **Prices are absent.**
+- **Transport: BUFFERED.** The whole page body is built server-side and sent
+  with `Content-Length` — the opposite of S4's chunked streaming. The
+  aggregator's ingestion absorbs both modes (decision log 2026-12-02).
 - Query: `since` (optional ISO-8601, strict `updated_at > since`), `limit` (default 1000, max 10000).
 - Order: `updated_at ASC, supplier_hotel_id ASC`.
 - A full page sets `X-Next-Since` (last row's `updated_at`); a short page omits it. Pass it back as `since`.
@@ -336,33 +339,93 @@ No `/api/offers` (`offers_requests` stays `0` for parity).
 
 ---
 
-## 6. Differences at a glance
+## 6. Supplier 4 — tiered-scale jsonl (huge records, ingestion-only)
 
-| Dimension | Supplier 1 | Supplier 2 | Supplier 3 | Aggregator consequence |
-|---|---|---|---|---|
-| **Scale persona** | millions of hotels | tens of thousands | tens of thousands | fixture size + catalog strategy |
-| **Delivery mode** | incremental `jsonl` dump (`since`/`limit`) + point lookup | full `xml` snapshot (no pagination) | **scroll API** (`cursor`/`limit`) | three ingestion adapters |
-| **Prices in catalog** | **No** | **Yes** (types) | **Yes** (types) | S1 needs `/offers`; S2/S3 price from catalog |
-| **Real-time offers** | `POST /api/offers` (TTL 30 min) | none | none | search fan-out: S1 only |
-| **Booking key** | `offer_id` (from offers) | `hotel_id + room_type + nights` | `hotel_id + room_type + nights` | three booking adapters |
-| **Booking outcome** | **synchronous** (`201` in the request) | **async webhook** (`202` → POST to `callback_url`) | **async polling** (`202` → `GET /status`) | saga must await webhooks and poll; uniform `202` client contract |
-| **Booking price** | frozen from offer | re-derived at call time (drift possible) | static from catalog (no salt) | S1 trust offer; S2 re-check on webhook; S3 re-check on status |
-| **Availability signal** | offer-time + booking-time `409` | booking-time only, count-based `409` | booking-time only, count-based `409` | only S1 has a search-time signal |
-| **Guest model** | offers: int; booking: named guests | list (count only) | list (count only) | S2/S3 never validate guest identity |
-| **Cancellation reasons** | `price_changed, client_requested, expired, saga_compensation` | `price_changed, client_requested, saga_compensation` | `price_changed, client_requested, saga_compensation` | `expired` valid only for S1 |
-| **Catalog rate limit** | 1 rps | 1 / 10 min | 1 req / 60 s (scroll) | different backoff per supplier |
-| **Booking/status rps** | offers 20, bookings 5, cancel 3 | booking 3, cancel 3 | booking 3, status 20, cancel 3 | per-supplier rate-limit config |
-| **Error vocabulary** | `OFFER_*` | `ROOM_TYPE_NOT_FOUND/ROOM_UNAVAILABLE` | `ROOM_TYPE_NOT_FOUND/ROOM_UNAVAILABLE` | mapping layer must translate |
-| **Freshness flag** | `updated_at` cursor | `generated_at` header | none (scroll is live) | stale-detection differs per supplier |
-| **Admin drift flag** | `mutate_dump` | `regenerate_dump` | — | drift levers: S1 timestamps, S2 prices |
+**Persona:** a catalog whose records are *legitimately huge*: ~10% of hotels
+carry a 5–10 MiB `media` payload. S4 exists to exercise the aggregator's
+**tiered storage** (small snapshots inline in Postgres, huge ones as blobs in
+minio with a ref row). **Ingestion-only for Phase B** — booking/offers
+endpoints are a documented follow-up.
+
+### 6.1 Catalog & data model
+
+- Table `supplier4_hotels`: `supplier_hotel_id`, `name`, `city`, `address`,
+  `stars` (1–5), `amenities` (JSONB), `rooms` (JSONB), `media` (TEXT, nullable —
+  **only rich hotels have it**), `updated_at`.
+- Index on `(updated_at, supplier_hotel_id)` for the incremental cursor.
+- Fixtures: ids `S4-H-%06d` / `S4-R-%06d`, names `"Hotel {index} {city}"`,
+  same deterministic derivations as S1 (`crc32`-based stars/capacity/`updated_at`).
+  **Every 10th hotel is rich** (index-based rule → exactly 10% at any seed size):
+  its `media` is a deterministic pseudo-random text, 5–10 MiB, unique per hotel.
+  Normal hotels have **no `media` key at all** (never `"media": null`).
+- **Contract:** records up to **16 MiB** are legal; above that the aggregator
+  rejects the record whole into quarantine (same Phase A path).
+
+### 6.2 Endpoints
+
+| Method & path | Rate limit | Counter | Purpose |
+|---|---|---|---|
+| `GET /dump/hotels.jsonl` | 1 rps | `dump_requests` | Incremental catalog pull (rich records included) |
+| `POST /admin/simulate`, `GET /admin/state`, `POST /admin/reset` | none | — | Control plane |
+
+#### `GET /dump/hotels.jsonl`
+
+- `Content-Type: application/x-ndjson`, one hotel per line. **Prices are absent.**
+- **Transport: CHUNKED STREAMING, no `Content-Length`** — the opposite of S1's
+  buffered dump. The aggregator must read the stream line by line.
+- **Byte-bounded pages:** a page stops at `limit` rows OR ~64 MiB of
+  accumulated `media`, whichever comes first (a 1000-row page of rich records
+  would be ~10 GiB). The full/short cursor logic is unchanged: a page stopped
+  by the byte cap still sets `X-Next-Since` (the last included row's
+  `updated_at`) because more rows follow.
+- Query: `since` (optional ISO-8601, strict `updated_at > since`), `limit`
+  (default 1000, max 10000). Order: `updated_at ASC, supplier_hotel_id ASC`.
+- **Failure injection — `truncate_dump_after_lines=N`:** the stream is cut off
+  **mid-record** after N lines (no trailing newline). A truncated response must
+  make the aggregator fail loudly — a partial page must never look like a
+  successful pull. (A cut exactly at a line boundary is indistinguishable from
+  a complete page; the sim cuts mid-record on purpose.)
+- `mutate_dump` on → before serving, ~5% of rows get `updated_at = now`.
+
+### 6.3 Supplier 4 failure/error matrix
+
+| Lever | Effect |
+|---|---|
+| `mode: down` | `503 SUPPLIER_DOWN` |
+| `mode: slow` + `latency_ms` | response delayed |
+| `error_rate` | `500 INTERNAL_ERROR` |
+| `truncate_dump_after_lines=N` | dump stream cut mid-record after N lines (transport failure, HTTP 200) |
+| `X-Deadline-Ms` | `504 DEADLINE_EXCEEDED` |
+| dump > 1 rps | `429 RATE_LIMITED` + `Retry-After` |
+
+## 7. Differences at a glance
+
+| Dimension | Supplier 1 | Supplier 2 | Supplier 3 | Supplier 4 | Aggregator consequence |
+|---|---|---|---|---|---|
+| **Scale persona** | millions of hotels | tens of thousands | tens of thousands | catalog with ~10% 5–10 MiB records | fixture size + catalog strategy |
+| **Delivery mode** | incremental `jsonl` dump (`since`/`limit`) + point lookup | full `xml` snapshot (no pagination) | **scroll API** (`cursor`/`limit`) | incremental `jsonl` dump (`since`/`limit`) | four ingestion adapters |
+| **Transport** | **buffered**, `Content-Length` | streamed | plain JSON | **chunked streaming**, no `Content-Length`, byte-bounded pages | two jsonl transport modes to absorb; truncation must fail loudly |
+| **Prices in catalog** | **No** | **Yes** (types) | **Yes** (types) | **No** | S1/S4 need `/offers` (S4's is a follow-up); S2/S3 price from catalog |
+| **Real-time offers** | `POST /api/offers` (TTL 30 min) | none | none | none yet (follow-up) | search fan-out: S1 only |
+| **Booking key** | `offer_id` (from offers) | `hotel_id + room_type + nights` | `hotel_id + room_type + nights` | none yet (follow-up) | three booking adapters |
+| **Booking outcome** | **synchronous** (`201` in the request) | **async webhook** (`202` → POST to `callback_url`) | **async polling** (`202` → `GET /status`) | none yet (follow-up) | saga must await webhooks and poll; uniform `202` client contract |
+| **Booking price** | frozen from offer | re-derived at call time (drift possible) | static from catalog (no salt) | — | S1 trust offer; S2 re-check on webhook; S3 re-check on status |
+| **Availability signal** | offer-time + booking-time `409` | booking-time only, count-based `409` | booking-time only, count-based `409` | — | only S1 has a search-time signal |
+| **Guest model** | offers: int; booking: named guests | list (count only) | list (count only) | — | S2/S3 never validate guest identity |
+| **Cancellation reasons** | `price_changed, client_requested, expired, saga_compensation` | `price_changed, client_requested, saga_compensation` | `price_changed, client_requested, saga_compensation` | — | `expired` valid only for S1 |
+| **Catalog rate limit** | 1 rps | 1 / 10 min | 1 req / 60 s (scroll) | 1 rps | different backoff per supplier |
+| **Booking/status rps** | offers 20, bookings 5, cancel 3 | booking 3, cancel 3 | booking 3, status 20, cancel 3 | — | per-supplier rate-limit config |
+| **Error vocabulary** | `OFFER_*` | `ROOM_TYPE_NOT_FOUND/ROOM_UNAVAILABLE` | `ROOM_TYPE_NOT_FOUND/ROOM_UNAVAILABLE` | none beyond transport | mapping layer must translate |
+| **Freshness flag** | `updated_at` cursor | `generated_at` header | none (scroll is live) | `updated_at` cursor | stale-detection differs per supplier |
+| **Admin drift flag** | `mutate_dump` | `regenerate_dump` | — | `mutate_dump`, `truncate_dump_after_lines` | drift levers: S1 timestamps, S2 prices, S4 truncation |
 
 ---
 
-## 7. Aggregation challenges (what each seam forces you to build)
+## 8. Aggregation challenges (what each seam forces you to build)
 
 Mapped to the plan's `P#` and `Flow` labels.
 
-### 7.1 Ingestion — three formats, one canonical stream (Flow A, P1/P2/P3)
+### 8.1 Ingestion — three formats, one canonical stream (Flow A, P1/P2/P3)
 
 - **S1 `jsonl`** is a paginated cursor (`since`/`limit`/`X-Next-Since`) with an `updated_at` that many rows share → the adapter must implement cursor logic **and** tolerate skipped shared-cutoff rows (or switch to scroll). It also supports a **point lookup** (`GET /api/hotels/{id}`) as a secondary channel.
 - **S2 `xml`** is a **full snapshot every time** with no pagination → the adapter must **stream** (never load whole) and do a full-refresh/replace (or diff by `supplier_hotel_id`), keyed off `generated_at`.
@@ -370,7 +433,7 @@ Mapped to the plan's `P#` and `Flow` labels.
 - All three must normalize into the same internal events (`NormalizedHotelEvent` / `NormalizedRoomEvent`) so the canonical layer never sees `jsonl` vs `xml` vs `scroll` (P1/P2). Supplier-specific extras go to JSONB (P3).
 - **S1's dump has no prices; S2's dump and S3's scroll pages (room types) do.** The canonical `offer`/price flow cannot come from S1's dump — only from S1's `/offers`.
 
-### 7.2 Search & pricing — static vs real-time (Flow B, P4/P5/P6)
+### 8.2 Search & pricing — static vs real-time (Flow B, P4/P5/P6)
 
 - For **S2** and **S3**, price and room data come from the catalog (static snapshot; `generated_at` marks S2's freshness, S3's scroll is live). The Gateway does **not** call them for price — it reports the cached catalog price.
 - For **S1**, price is only available via a **real-time `/offers` call** (30-min TTL). The aggregator must cache these offers (TTL) and re-fetch/verify at booking.
@@ -378,7 +441,7 @@ Mapped to the plan's `P#` and `Flow` labels.
 - **Grouping by room type** (P9): three vocabularies (`Standard Double` / `Standard Twin` / `Classic Room`, …). A persisted link table (`supplier_room_type_links` → `canonical_room_types`, with `confidence`) is where they meet; the API reads persisted links only (no fuzzy matching on the hot path).
 - **Availability asymmetry:** S1 signals availability at offer time — `POST /api/offers` omits rooms whose nights are already locked — but it **re-checks the lock at booking** (`409 OFFER_ALREADY_BOOKED`). S2 and S3 have **no offer-time signal at all**; availability is only known at booking (`409 ROOM_UNAVAILABLE` once every physical room of the type is booked on some night). Net: **any supplier can `409` at booking**; only S1 gives a search-time hint. Search may show S1 as "currently available" but S2/S3 as "price only, availability unknown".
 
-### 7.3 Booking — one canonical flow, three outcome modes (Flow C, P7/P10)
+### 8.3 Booking — one canonical flow, three outcome modes (Flow C, P7/P10)
 
 - **S1 is synchronous**: it requires an `offer_id` produced moments earlier by `/offers`; the booking reuses the frozen offer price. The aggregator stores that `offer_id` and handles `410 OFFER_EXPIRED` by re-fetching offers and retrying.
 - **S2 is async via webhook**: `hotel_id + room_type + nights` + a `callback_url` → `202 pending` → the terminal result (`confirmed`/`rejected`) arrives as a webhook POST. The aggregator must run a **webhook receiver** (with `message_id` inbox dedupe) and a **CHECK_PRICE** step on the webhook's `total_price`, compensating on drift.
@@ -387,7 +450,7 @@ Mapped to the plan's `P#` and `Flow` labels.
 - **Guest-count validation (P10):** S1 checks capacity at `/offers` (int) and again at booking (list); S2/S3 check `count(guests)` against the room type's `capacity`. The aggregator must validate `guests ≤ capacity` **before** calling any supplier.
 - **Idempotency (P7):** every supplier honors `Idempotency-Key`, but that only dedupes *within one supplier*. The **cross-system** dedupe (our booking row + outbox + `Idempotency-Key`) is the aggregator's job. Map our key → supplier call, and remember each supplier's returned `booking_ref` for webhook/poll correlation.
 
-### 7.4 Cancellation & compensation (Flow C, P7)
+### 8.4 Cancellation & compensation (Flow C, P7)
 
 - All three support penalty-based cancellation (`cancelled` vs `cancelled_with_penalty`), and S2/S3 additionally allow cancelling **while pending** (free, no penalty).
 - **Cancellation is async for S2/S3 and has three different contract shapes** — the aggregator's cancellation port needs three adapters:
@@ -398,13 +461,13 @@ Mapped to the plan's `P#` and `Flow` labels.
 - `409 ALREADY_CANCELLED` (and S2/S3's `rejected` state) is a **success** from a compensation standpoint — treat it as "already done", don't retry-error.
 - For async suppliers, compensation must also cover the **pending window**: timeout the saga, cancel the pending booking (async), and never let a late webhook resurrect it (the inbox dedupes, and the supplier drops the confirmation webhook on pending-cancel).
 
-### 7.5 Failure isolation (P5/P6/P11/P12)
+### 8.5 Failure isolation (P5/P6/P11/P12)
 
 - All three expose the same failure levers (`down`/`slow`/`error_rate`), so the circuit breaker + rate limiter + deadline can be tested identically, but with **different numeric limits** (S1 dump 1 rps vs S2 dump 1/10 min vs S3 scroll 1 req/60 s; booking/status rps differ).
 - `slow` + `X-Deadline-Ms` demonstrates the **deadline** budget: a slow S1 `/offers` must not stall the search response. The aggregator's fan-out needs a shared deadline (`allSettled` + per-supplier timeout).
 - Structured logs carry `supplier_id`, so "which supplier was slow/down" is answerable from a single `docker compose logs` view (P12).
 
-### 7.6 Rate-limit & breaker config table (what the adapters must encode)
+### 8.6 Rate-limit & breaker config table (what the adapters must encode)
 
 | Supplier | Catalog | Offers | Booking | Status | Cancel |
 |---|---|---|---|---|---|
@@ -412,7 +475,7 @@ Mapped to the plan's `P#` and `Flow` labels.
 | S2 | dump 1 / 600 s | — | 3 rps | — (webhook push) | 3 rps |
 | S3 | scroll 1 req / 60 s | — | 3 rps | 20 rps (polling) | 3 rps |
 
-### 7.7 Aggregator-side record contract (reject + quarantine)
+### 8.7 Aggregator-side record contract (reject + quarantine)
 
 The aggregator enforces a **per-supplier record contract** at the normalization
 point (policy: no silent truncation — a violating record is rejected WHOLE):
@@ -433,7 +496,7 @@ event, no canonical record. The rest of the page continues.
 
 ---
 
-## 8. Gotchas & edge cases
+## 9. Gotchas & edge cases
 
 1. **S1 dump cursor skips rows sharing the cutoff timestamp.** If the aggregator re-uses `X-Next-Since` naively, it can miss rows. Prefer the point lookup (`GET /api/hotels/{id}`) for refreshes, or account for the shared-timestamp skip.
 2. **S2 booking price drift is by design.** Never assume the webhook's `total_price` equals the cached dump price. Always compare and compensate.
@@ -447,10 +510,12 @@ event, no canonical record. The rest of the page continues.
 10. **`RATE_LIMITED` vs `SUPPLIER_DOWN` vs `INTERNAL_ERROR` all happen before the handler** — they don't bump counters. Don't use counters to infer attempted requests under failure; use the Gateway's own logs.
 11. **S2 `Retry-After: 600`** on the dump means a second dump within 10 minutes is rejected — the ingestion scheduler must respect this window.
 12. **All sims return decimal-string money.** Parse with a decimal type, never float; penalties round half-up to cents.
+13. **S4's dump is chunked streaming and byte-bounded.** Never read it with `getContent()`; a page can carry ~64 MiB of media. And a **truncated stream is a transport failure, not an empty page** — the aggregator must fail loudly on an incomplete record.
+14. **S4's `media` key is absent (not null) for normal hotels.** Tiering decisions must check presence, not null-ness.
 
 ---
 
-## 9. Quick reference cheat sheet
+## 10. Quick reference cheat sheet
 
 ### Supplier 1
 
@@ -513,12 +578,31 @@ Errors: HOTEL_NOT_FOUND, ROOM_TYPE_NOT_FOUND, ROOM_UNAVAILABLE,
         DEADLINE_EXCEEDED, INTERNAL_ERROR, INVALID_REQUEST, NOT_FOUND
 ```
 
+### Supplier 4
+
+```
+Base: http://host:8085   Auth: Bearer SUPPLIER4_TOKEN
+
+GET  /dump/hotels.jsonl?since=<iso>&limit=<1..10000>
+       → ndjson, CHUNKED STREAMING (no Content-Length), byte-bounded pages
+         (~64 MiB media), X-Next-Since on full pages; ~10% of records carry a
+         5-10 MiB `media` field (absent — never null — on normal hotels)
+
+Admin: POST /admin/simulate {mode,latency_ms,error_rate,truncate_dump_after_lines,mutate_dump}
+       GET  /admin/state    {mode,...,counters,hotel_count}
+       POST /admin/reset
+
+Errors: UNAUTHORIZED, RATE_LIMITED, SUPPLIER_DOWN, DEADLINE_EXCEEDED,
+        INTERNAL_ERROR, INVALID_REQUEST, NOT_FOUND
+```
+
 ---
 
-## 10. One-line mental model
+## 11. One-line mental model
 
 - **S1** = *pull catalog → ask for offers → book the offer (synchronously).* Price is real-time and ephemeral; availability is known at offer time; booking is a frozen-price handoff.
 - **S2** = *pull catalog (types + prices) → book the room type → await the webhook.* Price is static-but-drifting; availability is count-based and unknown until you book; the webhook is the final word on status and price.
 - **S3** = *scroll the catalog (types + prices) → book the room type → poll the status.* Price is static from the catalog; the poll result is the final word on status and price.
+- **S4** = *pull the jsonl dump and tier its snapshots.* ~10% of records are 5–10 MiB and stream in chunked; the aggregator streams them line by line, fails loudly on truncation, and stores huge snapshots as blobs in minio (inline below 256 KiB) — the hot path never notices.
 
-The aggregator's job is to make these three look like **one** supplier to the product: one canonical model, one search API, one booking SAGA with a **uniform `202` client contract** — with the heterogeneity confined to the ingestion adapters (inbound) and the booking adapters + webhook receiver + polling batch (outbound).
+The aggregator's job is to make these four look like **one** supplier to the product: one canonical model, one search API, one booking SAGA with a **uniform `202` client contract** — with the heterogeneity confined to the ingestion adapters (inbound) and the booking adapters + webhook receiver + polling batch (outbound).

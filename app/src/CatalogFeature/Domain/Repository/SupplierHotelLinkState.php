@@ -6,15 +6,17 @@ namespace App\CatalogFeature\Domain\Repository;
 
 /**
  * Read projection of one `supplier_hotel_links` row (pure domain record).
+ * Exactly one of $rawPayload / $rawPayloadRef is non-null (DB CHECK).
  */
 final class SupplierHotelLinkState
 {
     /**
-     * @param array<string, mixed> $rawPayload
+     * @param array<string, mixed>|null $rawPayload
      */
     public function __construct(
         public readonly ?int $canonicalHotelId,
-        public readonly array $rawPayload,
+        public readonly ?array $rawPayload,
+        public readonly ?RawPayloadRef $rawPayloadRef,
         public readonly string $matchMethod,
         public readonly string $confidenceScore,
         public readonly bool $isLocked,

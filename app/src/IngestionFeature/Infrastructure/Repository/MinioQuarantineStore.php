@@ -6,7 +6,7 @@ namespace App\IngestionFeature\Infrastructure\Repository;
 
 use App\IngestionFeature\Domain\QuarantinedRecord;
 use App\IngestionFeature\Domain\Repository\QuarantineStoreInterface;
-use AsyncAws\SimpleS3\SimpleS3Client;
+use App\Shared\Infrastructure\Storage\MinioClientFactory;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\Clock\ClockInterface;
@@ -24,14 +24,8 @@ use Symfony\Component\Uid\Uuid;
  */
 final class MinioQuarantineStore implements QuarantineStoreInterface
 {
-    private ?SimpleS3Client $client = null;
-    private bool $bucketReady = false;
-
     public function __construct(
-        private readonly string $endpoint,
-        private readonly string $accessKey,
-        private readonly string $secretKey,
-        private readonly string $region,
+        private readonly MinioClientFactory $minio,
         private readonly string $bucket,
         private readonly EntityManagerInterface $entityManager,
         private readonly ClockInterface $clock,
@@ -48,8 +42,8 @@ final class MinioQuarantineStore implements QuarantineStoreInterface
             $record->sha256,
         );
 
-        $this->ensureBucket();
-        $this->s3()->upload($this->bucket, $objectKey, $record->body, ['ContentType' => 'application/json']);
+        $this->minio->ensureBucket($this->bucket);
+        $this->minio->client()->upload($this->bucket, $objectKey, $record->body, ['ContentType' => 'application/json']);
 
         $this->entityManager->getConnection()->executeStatement(
             <<<'SQL'
@@ -79,39 +73,5 @@ SQL,
                 'occurred_at' => Types::DATETIMETZ_IMMUTABLE,
             ],
         );
-    }
-
-    /**
-     * Creates the bucket once per process (idempotent — an existing bucket
-     * answers BucketAlreadyOwnedByYou and is tolerated). No ops-side init
-     * service needed.
-     */
-    private function ensureBucket(): void
-    {
-        if ($this->bucketReady) {
-            return;
-        }
-
-        try {
-            $this->s3()->createBucket(['Bucket' => $this->bucket]);
-        } catch (\Throwable) {
-            // already exists (or a race with a peer) — the upload below is the
-            // real assertion
-        }
-
-        $this->bucketReady = true;
-    }
-
-    private function s3(): SimpleS3Client
-    {
-        return $this->client ??= new SimpleS3Client([
-            'endpoint' => $this->endpoint,
-            'accessKeyId' => $this->accessKey,
-            'accessKeySecret' => $this->secretKey,
-            'region' => $this->region,
-            // MinIO resolves buckets path-style (http://host/bucket/key); the
-            // AWS default is virtual-host style (bucket.host) — wrong here.
-            'pathStyleEndpoint' => 'true',
-        ]);
     }
 }

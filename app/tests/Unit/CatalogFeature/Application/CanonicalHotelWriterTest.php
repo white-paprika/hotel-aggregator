@@ -13,6 +13,7 @@ use App\CatalogFeature\Domain\Factory\CanonicalHotelFactory;
 use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\InboxClaimResult;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
+use App\CatalogFeature\Domain\Repository\RawPayloadRef;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
@@ -100,7 +101,7 @@ final class CanonicalHotelWriterTest extends TestCase
         $inbox = $this->inbox(claim: true);
         $logger = $this->recordingLogger();
         // the link references canonical id 1, but the row does not exist
-        $writer = $this->writer($inbox, $hotels, $this->links(new SupplierHotelLinkState(1, ['name' => 'raw'], 'auto', '1.00', false)), $logger);
+        $writer = $this->writer($inbox, $hotels, $this->links(new SupplierHotelLinkState(1, ['name' => 'raw'], null, 'auto', '1.00', false)), $logger);
 
         $result = $writer->write($this->event(starRating: 5));
 
@@ -171,7 +172,7 @@ final class CanonicalHotelWriterTest extends TestCase
 
     private function unlinkedRow(): SupplierHotelLinkRepositoryInterface
     {
-        return $this->links(new SupplierHotelLinkState(null, ['name' => 'raw'], 'auto', '1.00', false));
+        return $this->links(new SupplierHotelLinkState(null, ['name' => 'raw'], null, 'auto', '1.00', false));
     }
 
     private function links(?SupplierHotelLinkState $state): SupplierHotelLinkRepositoryInterface
@@ -191,7 +192,7 @@ final class CanonicalHotelWriterTest extends TestCase
                 return $this->state;
             }
 
-            public function upsertRaw(string $supplierCode, string $supplierHotelId, array $rawPayload): void
+            public function upsertRaw(string $supplierCode, string $supplierHotelId, ?array $rawPayload, ?RawPayloadRef $rawPayloadRef = null): void
             {
             }
 
@@ -199,7 +200,7 @@ final class CanonicalHotelWriterTest extends TestCase
             {
             }
 
-            public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, array $rawPayload): void
+            public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, ?array $rawPayload, ?RawPayloadRef $rawPayloadRef = null): void
             {
             }
         };

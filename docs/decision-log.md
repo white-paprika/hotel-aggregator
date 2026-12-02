@@ -61,6 +61,42 @@ streams but serves small records could buffer defensibly. The reusable rule is
 "buffer where bounded and known, stream otherwise" — the sims stay deliberately
 not ideal.
 
+## 2026-12-02 — Phase B implemented: Supplier 4 + tiered blob storage
+
+**Shipped.** S4 sim (ingestion-only jsonl: chunked-streamed, byte-bounded pages,
+`truncate_dump_after_lines` failure injection, ~10% 5–10 MiB media records);
+S1's dump changed to buffered + `Content-Length` (the divergence the ingestion
+absorbs). App side: `pullShape`-registered S4 adapter (line-by-line stream read,
+byte-budget guard, truncation ⇒ loud failure), tiered write path in
+`IngestSupplier` (write-ahead blob PUT before the page transaction,
+content-addressed `{sha256}.zst`, zstd — ext added to the image), `raw_payload`
+nullable + `raw_payload_ref` + a DB CHECK enforcing exactly-one-of, an inert
+hot path (`attachCanonical` proposes the current tier shape but never writes
+raw fields), `RawSnapshotReader` + `ingestion:raw-snapshot`, and
+`ingestion:blob-gc` (grace + dry-run) built on `BlobStoreInterface`.
+
+**The CHECK caught a real bug.** The first `attachCanonical` shape proposed a
+row with both raw columns null, which PostgreSQL rejects even on the conflict
+path — the proposed tuple must satisfy the tier invariant, so the writer now
+passes the link's current `rawPayloadRef` through (read under the row lock).
+
+**Deviations from the plan.** (1) `install-php-extensions zstd` was needed (the
+image had zlib only) — done. (2) A shared `MinioClientFactory` now serves both
+buckets (A2's "one HTTP client" claim, finally true). (3) The S4 sim pages by
+bytes server-side (~64 MiB) because `X-Next-Since` must precede the body; the
+adapter's own budget is a safety guard, not a pagination tool. (4) `memory_limit`
+raised to 512M in both the sim and app images — bounded pages legitimately need
+~2× 64 MiB of headroom.
+
+**Follow-ups (documented, not implemented):** S4 booking/offers/cancellation
+endpoints (needed before S4 joins the booking saga); the quarantine
+reconciliation job (`markResolved` still absent from `QuarantineStoreInterface`).
+
+**Verified.** phpstan clean; app unit 118/118, functional 25/25 (tiered flow,
+CHECK invariant, reader round-trip, GC); supplier4-sim 21/21, supplier1-sim
+42/42; live s4 pull: 200/200 linked (20 tiered, 180 inline), blobs round-trip,
+truncation fails loudly, GC sees the orphan from the crashed write.
+
 ## 2026-12-01 — PHP 8.3 → 8.5: security window closed; spool retired
 
 **Decided.** All four Dockerfiles move to `dunglas/frankenphp:1-php8.5` (host PHP stays

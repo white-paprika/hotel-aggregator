@@ -15,6 +15,7 @@ use App\CatalogFeature\Domain\Repository\InboxClaimResult;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\LwwWriteResult;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
+use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use Psr\Log\LoggerInterface;
 
@@ -68,7 +69,7 @@ final class CanonicalHotelWriter
                 if ($prepared->link->hasCanonical()) {
                     $lww = $this->canonicalHotelRepository->upsertLww($prepared->hotel);
                 } else {
-                    $this->onboard($prepared->link->rawPayload, $prepared->hotel, $event);
+                    $this->onboard($prepared->link, $prepared->hotel, $event);
                 }
 
                 return WriteExecution::succeeded($lww, $prepared->link->canonicalHotelId);
@@ -114,18 +115,20 @@ final class CanonicalHotelWriter
 
     /**
      * Auto-onboard: a new golden record is always created together with its
-     * supplier link. The raw snapshot was already written by the pull.
-     *
-     * @param array<string, mixed> $rawPayload
+     * supplier link. The raw snapshot was already written by the pull; the
+     * attach proposes the link's CURRENT tier shape (payload or blob ref, as
+     * read under the row lock) so the tier CHECK is satisfied even though the
+     * ON CONFLICT path never writes raw fields.
      */
-    private function onboard(array $rawPayload, CanonicalHotel $hotel, NormalizedHotelEvent $event): void
+    private function onboard(SupplierHotelLinkState $link, CanonicalHotel $hotel, NormalizedHotelEvent $event): void
     {
         $newId = $this->canonicalHotelRepository->insert($hotel);
         $this->supplierHotelLinkRepository->attachCanonical(
             $event->supplierCode,
             $event->supplierHotelId,
             $newId,
-            $rawPayload,
+            $link->rawPayload,
+            $link->rawPayloadRef,
         );
     }
 

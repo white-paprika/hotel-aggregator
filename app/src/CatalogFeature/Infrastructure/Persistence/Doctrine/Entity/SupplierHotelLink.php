@@ -35,9 +35,13 @@ class SupplierHotelLink
     #[ORM\Column(name: 'is_locked', type: Types::BOOLEAN)]
     private bool $isLocked = false;
 
-    /** @var array<string, mixed> */
-    #[ORM\Column(name: 'raw_payload', type: 'jsonb')]
-    private array $rawPayload = [];
+    /** @var array<string, mixed>|null */
+    #[ORM\Column(name: 'raw_payload', type: 'jsonb', nullable: true)]
+    private ?array $rawPayload = [];
+
+    /** @var array<string, mixed>|null */
+    #[ORM\Column(name: 'raw_payload_ref', type: 'jsonb', nullable: true)]
+    private ?array $rawPayloadRef = null;
 
     #[ORM\Column(name: 'linked_at', type: Types::DATETIMETZ_IMMUTABLE, nullable: true)]
     private ?\DateTimeInterface $linkedAt = null;
@@ -99,19 +103,35 @@ class SupplierHotelLink
     }
 
     /**
-     * @return array<string, mixed>
+     * @return array<string, mixed>|null
      */
-    public function getRawPayload(): array
+    public function getRawPayload(): ?array
     {
         return $this->rawPayload;
     }
 
     /**
-     * @param array<string, mixed> $rawPayload
+     * @param array<string, mixed>|null $rawPayload
      */
-    public function setRawPayload(array $rawPayload): void
+    public function setRawPayload(?array $rawPayload): void
     {
         $this->rawPayload = $rawPayload;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function getRawPayloadRef(): ?array
+    {
+        return $this->rawPayloadRef;
+    }
+
+    /**
+     * @param array<string, mixed>|null $rawPayloadRef
+     */
+    public function setRawPayloadRef(?array $rawPayloadRef): void
+    {
+        $this->rawPayloadRef = $rawPayloadRef;
     }
 
     public function getLinkedAt(): ?\DateTimeInterface

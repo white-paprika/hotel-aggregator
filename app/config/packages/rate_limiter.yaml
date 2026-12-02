@@ -19,3 +19,9 @@ framework:
             rate:
                 interval: '60 seconds'
                 amount: 1
+        s4_catalog:
+            policy: token_bucket
+            limit: 1
+            rate:
+                interval: '1 second'
+                amount: 1

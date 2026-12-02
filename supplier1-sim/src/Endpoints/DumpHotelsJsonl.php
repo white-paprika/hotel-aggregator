@@ -14,6 +14,14 @@ use Supplier1Sim\State\Store;
 use Supplier1Sim\Support\Clock;
 use Supplier1Sim\Support\Json;
 
+/**
+ * The S1 dump is deliberately BUFFERED (full page body + Content-Length):
+ * the contract caps records small, so the whole page is bounded by
+ * construction. S4's dump is the opposite — chunked streaming, no
+ * Content-Length — and the aggregator's ingestion absorbs both transport
+ * modes (see docs/decision-log.md, 2026-12-02). This is the "not ideal"
+ * supplier the aggregator must face, not converge with.
+ */
 final class DumpHotelsJsonl
 {
     public function __construct(
@@ -43,11 +51,13 @@ final class DumpHotelsJsonl
             $headers['X-Next-Since'] = (string) $rows[array_key_last($rows)]['updated_at'];
         }
 
-        return Response::stream(200, static function () use ($rows): void {
-            foreach ($rows as $row) {
-                echo Json::encode($row), "\n";
-            }
-        }, $headers);
+        $body = '';
+        foreach ($rows as $row) {
+            $body .= Json::encode($row) . "\n";
+        }
+        $headers['Content-Length'] = (string) strlen($body);
+
+        return new Response(200, $headers, $body);
     }
 
     private function since(Request $request): ?DateTimeImmutable

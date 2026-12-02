@@ -56,13 +56,36 @@ services:
     App\IngestionFeature\Domain\Repository\QuarantineStoreInterface:
         alias: App\IngestionFeature\Infrastructure\Repository\MinioQuarantineStore
 
-    App\IngestionFeature\Infrastructure\Repository\MinioQuarantineStore:
+    App\Shared\Infrastructure\Storage\MinioClientFactory:
         arguments:
             $endpoint: '%env(MINIO_ENDPOINT)%'
             $accessKey: '%env(MINIO_KEY)%'
             $secretKey: '%env(MINIO_SECRET)%'
             $region: '%env(MINIO_REGION)%'
+
+    App\IngestionFeature\Infrastructure\Repository\MinioQuarantineStore:
+        arguments:
+            $minio: '@App\Shared\Infrastructure\Storage\MinioClientFactory'
             $bucket: 'ingestion-quarantine'
+
+    App\IngestionFeature\Domain\Repository\BlobStoreInterface:
+        alias: App\IngestionFeature\Infrastructure\Repository\MinioBlobStore
+
+    App\IngestionFeature\Infrastructure\Repository\MinioBlobStore:
+        arguments:
+            $minio: '@App\Shared\Infrastructure\Storage\MinioClientFactory'
+            $bucket: '%env(BLOB_BUCKET)%'
+
+    App\IngestionFeature\Domain\Repository\CompressorInterface:
+        alias: App\IngestionFeature\Infrastructure\Compression\ZstdCompressor
+
+    App\IngestionFeature\Domain\SnapshotTierPolicy:
+        arguments:
+            $inlineThresholdBytes: '%env(int:BLOB_INLINE_THRESHOLD_BYTES)%'
+
+    App\IngestionFeature\Application\Command\BlobGcCommand:
+        arguments:
+            $integrationLogger: '@monolog.logger.integration'
 
     App\Shared\Domain\Repository\UnitOfWorkInterface:
         alias: App\Shared\Infrastructure\Persistence\Doctrine\DoctrineUnitOfWork
@@ -151,6 +174,12 @@ services:
             $client: '@s3.client'
             $integrationLogger: '@monolog.logger.integration'
 
+    ingestion.source.s4:
+        class: App\IngestionFeature\Infrastructure\Adapter\Supplier4JsonlAdapter
+        arguments:
+            $client: '@s4.client'
+            $integrationLogger: '@monolog.logger.integration'
+
     ingestion.source.s1.limited:
         class: App\IngestionFeature\Infrastructure\RateLimiter\SupplierRateLimitDecorator
         arguments:
@@ -180,3 +209,13 @@ services:
             $integrationLogger: '@monolog.logger.integration'
         tags:
             - { name: 'ingestion.catalog_source', key: 's3' }
+
+    ingestion.source.s4.limited:
+        class: App\IngestionFeature\Infrastructure\RateLimiter\SupplierRateLimitDecorator
+        arguments:
+            $inner: '@ingestion.source.s4'
+            $limiterFactory: '@limiter.s4_catalog'
+            $supplierCode: 's4'
+            $integrationLogger: '@monolog.logger.integration'
+        tags:
+            - { name: 'ingestion.catalog_source', key: 's4' }

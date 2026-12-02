@@ -4,3 +4,4 @@
 CREATE DATABASE supplier1 OWNER suppliers;
 CREATE DATABASE supplier2 OWNER suppliers;
 CREATE DATABASE supplier3 OWNER suppliers;
+CREATE DATABASE supplier4 OWNER suppliers;

@@ -22,10 +22,11 @@ interface SupplierHotelLinkRepositoryInterface
 
     /**
      * Stage A (pull): upsert the raw snapshot, never touching the FK/match columns.
+     * Exactly one of $rawPayload / $rawPayloadRef is non-null.
      *
-     * @param array<string, mixed> $rawPayload
+     * @param array<string, mixed>|null $rawPayload
      */
-    public function upsertRaw(string $supplierCode, string $supplierHotelId, array $rawPayload): void;
+    public function upsertRaw(string $supplierCode, string $supplierHotelId, ?array $rawPayload, ?RawPayloadRef $rawPayloadRef = null): void;
 
     /**
      * Batch variant of upsertRaw — one multi-VALUES INSERT … ON CONFLICT for a
@@ -37,14 +38,19 @@ interface SupplierHotelLinkRepositoryInterface
 
     /**
      * Stage B (writer): attach a canonical hotel to the link (auto-onboard),
-     * preserving the raw snapshot written by the pull.
+     * preserving the raw snapshot written by the pull. The INSERT proposes
+     * the CURRENT tier shape ($rawPayload / $rawPayloadRef, read under the
+     * row lock) so the proposed tuple satisfies the tier CHECK even though
+     * the ON CONFLICT path never writes raw fields — the writer stays inert
+     * to whatever the pull stored.
      *
-     * @param array<string, mixed> $rawPayload
+     * @param array<string, mixed>|null $rawPayload
      */
     public function attachCanonical(
         string $supplierCode,
         string $supplierHotelId,
         int $canonicalHotelId,
-        array $rawPayload,
+        ?array $rawPayload,
+        ?RawPayloadRef $rawPayloadRef = null,
     ): void;
 }

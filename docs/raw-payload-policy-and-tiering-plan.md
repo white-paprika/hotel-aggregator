@@ -4,10 +4,9 @@
 > stopgap (256 KiB marker) from `docs/supplier-adapters-review.md` and answers
 > the open question there.
 >
-> **Status: Phase A (A1–A7) is IMPLEMENTED and committed** (see the 2026-11-30
-> decision-log entry for deviations). Phase B remains the next workstream —
-> **rechecked against the codebase on 2026-12-02** (post Phase A, PHP 8.5,
-> `PullShape` refactor); the adjustments are folded into B1–B6 below.
+> **Status: Phase A (A1–A7) and Phase B (B1–B7) are IMPLEMENTED and committed**
+> (see the 2026-11-30 and 2026-12-02 decision-log entries for deviations).
+> Remaining: the follow-ups below and the sequencing decision.
 
 ## 0. Policy (decided)
 
@@ -307,6 +306,22 @@ is a product call. Recommended: **Phase 3 (search) first** — it is the
 product-facing milestone — with B scheduled after; alternatively B first if
 the load-test story (huge payloads) must be production-shaped before search
 reads the canonical store at scale. Record the decision here when made.
+**Resolution (2026-12-02): Phase B shipped first** — the tiered-storage and
+transport-divergence work was the active workstream; Phase 3 (search) remains
+the next milestone.
+
+## Follow-ups (documented, deliberately not implemented)
+
+1. **S4 booking/offers/cancellation endpoints.** The S4 sim is ingestion-only.
+   Before S4 can join the booking saga (build-plan Phase 5), it needs its
+   booking surface: offers (S4 is jsonl-parity with S1, which has
+   `POST /api/offers`), a booking endpoint and a cancellation shape — decide
+   then whether S4 mirrors S1's synchronous model or adds a fourth async
+   variant. `docs/suppliers.md` §6 marks these "none yet (follow-up)".
+2. **Quarantine reconciliation job** (from B5's second bullet). Retrying
+   rejected records after a supplier fix needs `markResolved`/read surface on
+   `QuarantineStoreInterface` (A2 promised it; Phase A shipped only
+   `record()`). Schedule alongside the first real supplier-bug drill.
 
 ---
 

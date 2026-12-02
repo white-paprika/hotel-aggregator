@@ -14,6 +14,7 @@ use App\CatalogFeature\Domain\Repository\CanonicalHotelRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\InboxClaimResult;
 use App\CatalogFeature\Domain\Repository\IngestionFailureRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
+use App\CatalogFeature\Domain\Repository\RawPayloadRef;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
 use App\Shared\Domain\Port\CounterInterface;
@@ -105,7 +106,7 @@ final class NormalizedHotelEventHandlerTest extends TestCase
                 throw new class('Supplier zone is unknown.') extends \DomainException {};
             }
 
-            public function upsertRaw(string $supplierCode, string $supplierHotelId, array $rawPayload): void
+            public function upsertRaw(string $supplierCode, string $supplierHotelId, ?array $rawPayload, ?RawPayloadRef $rawPayloadRef = null): void
             {
             }
 
@@ -113,7 +114,7 @@ final class NormalizedHotelEventHandlerTest extends TestCase
             {
             }
 
-            public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, array $rawPayload): void
+            public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, ?array $rawPayload, ?RawPayloadRef $rawPayloadRef = null): void
             {
             }
         };
@@ -245,7 +246,7 @@ final class NormalizedHotelEventHandlerTest extends TestCase
 
     private function unlinkedRow(): SupplierHotelLinkRepositoryInterface
     {
-        return $this->links(new SupplierHotelLinkState(null, ['name' => 'raw'], 'auto', '1.00', false));
+        return $this->links(new SupplierHotelLinkState(null, ['name' => 'raw'], null, 'auto', '1.00', false));
     }
 
     private function links(?SupplierHotelLinkState $state): SupplierHotelLinkRepositoryInterface
@@ -265,7 +266,7 @@ final class NormalizedHotelEventHandlerTest extends TestCase
                 return $this->state;
             }
 
-            public function upsertRaw(string $supplierCode, string $supplierHotelId, array $rawPayload): void
+            public function upsertRaw(string $supplierCode, string $supplierHotelId, ?array $rawPayload, ?RawPayloadRef $rawPayloadRef = null): void
             {
             }
 
@@ -273,7 +274,7 @@ final class NormalizedHotelEventHandlerTest extends TestCase
             {
             }
 
-            public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, array $rawPayload): void
+            public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, ?array $rawPayload, ?RawPayloadRef $rawPayloadRef = null): void
             {
             }
         };

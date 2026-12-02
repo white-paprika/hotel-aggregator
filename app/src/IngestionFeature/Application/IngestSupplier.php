@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\IngestionFeature\Application;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
+use App\CatalogFeature\Domain\Repository\RawPayloadRef;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkSnapshot;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
@@ -12,9 +13,12 @@ use App\IngestionFeature\Domain\ContractValidator;
 use App\IngestionFeature\Domain\ContractViolation;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use App\IngestionFeature\Domain\QuarantinedRecord;
+use App\IngestionFeature\Domain\Repository\BlobStoreInterface;
+use App\IngestionFeature\Domain\Repository\CompressorInterface;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
 use App\IngestionFeature\Domain\Repository\QuarantineStoreInterface;
 use App\IngestionFeature\Domain\Repository\SupplierPullCursorStoreInterface;
+use App\IngestionFeature\Domain\SnapshotTierPolicy;
 use App\IngestionFeature\Domain\SupplierContract;
 use App\Shared\Domain\Port\CounterInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
@@ -49,6 +53,9 @@ final class IngestSupplier
         private readonly ContractValidator $contractValidator,
         private readonly CounterInterface $counter,
         private readonly LoggerInterface $integrationLogger,
+        private readonly BlobStoreInterface $blobStore,
+        private readonly CompressorInterface $compressor,
+        private readonly SnapshotTierPolicy $tierPolicy,
     ) {
     }
 
@@ -166,10 +173,36 @@ final class IngestSupplier
 
     private function toSnapshot(NormalizedHotel $hotel): SupplierHotelLinkSnapshot
     {
+        // wire bytes first (same preference as the C4 gate): the tier decision
+        // is about what the supplier actually sent, not our re-encoding
+        $body = $hotel->rawBody ?? $this->encodePayload($hotel->rawPayload);
+
+        if (!$this->tierPolicy->isTiered(strlen($body))) {
+            return new SupplierHotelLinkSnapshot($hotel->supplierCode, $hotel->supplierHotelId, $hotel->rawPayload);
+        }
+
+        // WRITE-AHEAD: the blob is written BEFORE the page transaction, so a
+        // committed link row can never reference a missing blob. The opposite
+        // failure (blob written, row rolled back) is an orphan — GC's problem.
+        $sha256 = hash('sha256', $body);
+        $objectKey = $sha256 . '.zst';
+        $blob = $this->compressor->compress($body);
+        $this->blobStore->put($objectKey, $blob);
+
+        $this->counter->increment('ingestion.tiered');
+        $this->integrationLogger->info('Raw snapshot tiered into the blob store', [
+            'supplier_id' => $hotel->supplierCode,
+            'supplier_hotel_id' => $hotel->supplierHotelId,
+            'outcome' => 'raw_tiered',
+            'object_key' => $objectKey,
+            'size_bytes' => strlen($body),
+        ]);
+
         return new SupplierHotelLinkSnapshot(
             $hotel->supplierCode,
             $hotel->supplierHotelId,
-            $hotel->rawPayload,
+            null,
+            new RawPayloadRef($objectKey, strlen($body), $sha256, true),
         );
     }
 

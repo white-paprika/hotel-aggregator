@@ -84,6 +84,22 @@ services:
     ports:
       - "8083:8080"
 
+  supplier4-sim:
+    build:
+      context: ./supplier4-sim
+    depends_on:
+      supplier-db:
+        condition: service_healthy
+      supplier-redis:
+        condition: service_healthy
+    environment:
+      SUPPLIER4_TOKEN: supplier4-dev-token
+      SUPPLIER4_PORT: "8080"
+      DATABASE_URL: postgresql://suppliers:suppliers@supplier-db:5432/supplier4
+      SUPPLIER4_REDIS_URL: tcp://supplier-redis:6379
+    ports:
+      - "8085:8080"
+
   # ---------------------------------------------------------------------
   # Our system (aggregator, ingestion, gateway).
   # ---------------------------------------------------------------------
@@ -253,6 +269,8 @@ services:
       SUPPLIER2_TOKEN: supplier2-dev-token
       SUPPLIER3_BASE_URL: http://supplier3-sim:8080
       SUPPLIER3_TOKEN: supplier3-dev-token
+      SUPPLIER4_BASE_URL: http://supplier4-sim:8080
+      SUPPLIER4_TOKEN: supplier4-dev-token
       MINIO_ENDPOINT: http://minio:9000
       MINIO_KEY: minioadmin
       MINIO_SECRET: minioadmin

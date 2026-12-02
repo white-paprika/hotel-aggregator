@@ -25,3 +25,11 @@ framework:
                 timeout: 10
                 max_duration: 60
                 max_redirects: 0
+            s4.client:
+                base_uri: '%env(SUPPLIER4_BASE_URL)%'
+                headers:
+                    Authorization: 'Bearer %env(SUPPLIER4_TOKEN)%'
+                    Accept: 'application/x-ndjson'
+                timeout: 10
+                max_duration: 60
+                max_redirects: 0

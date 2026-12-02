@@ -15,7 +15,8 @@ A **hotel booking aggregator** — an educational pet project demonstrating dist
 | Piece | Status |
 |---|---|
 | `supplier1-sim`, `supplier2-sim`, `supplier3-sim` | **DONE**, fully implemented + tested |
-| `app/` — aggregator + gateway (in-process) + ingestion, **Symfony 7.4 modular monolith** | **Phase 1 (skeleton) + Phase 2 (ingestion + canonical) DONE** — two runtimes, `/health`, DDD+Hexagonal+Clean |
+| `supplier4-sim` (tiered-scale jsonl, ingestion-only) | **DONE** (Phase B) — booking endpoints are a documented follow-up |
+| `app/` — aggregator + gateway (in-process) + ingestion, **Symfony 7.4 modular monolith** | **Phase 1 (skeleton) + Phase 2 (ingestion + canonical) + Phase B (S4 + tiered blobs) DONE** — two runtimes, `/health`, DDD+Hexagonal+Clean |
 | `docs/` (requirements, build plan, suppliers contract, design framework) | **DONE**, kept in sync |
 | `compose.yaml`, `postgres/init`, `postman/` | **DONE** |
 
@@ -31,7 +32,8 @@ The **next milestone** (per `docs/build-plan.md`) is **Phase 3 — Search + cach
 ├── supplier1-sim/                   # large supplier: jsonl dump + real-time offers + sync booking
 ├── supplier2-sim/                   # small supplier: XML dump + async booking via webhook
 ├── supplier3-sim/                   # medium supplier: scroll API + async booking via polling
-├── postgres/init/                   # creates supplier1/supplier2/supplier3 databases
+├── supplier4-sim/                   # tiered-scale supplier: jsonl with ~10% 5-10 MiB records (Phase B; ingestion-only)
+├── postgres/init/                   # creates supplier1/supplier2/supplier3/supplier4 databases
 ├── postman/suppliers.postman_collection.json
 └── docs/
     ├── suppliers.md                 # THE supplier contracts (source of truth)
@@ -50,35 +52,37 @@ The **next milestone** (per `docs/build-plan.md`) is **Phase 3 — Search + cach
 
 This whole folder is **one private monorepo** (`white-paprika/hotel-aggregator` on GitHub). `app/` was originally its own repo; its history was imported intact via `git subtree add --prefix app` (the older commits show up in `git log` under `app/`), so changes vs. the pristine Symfony skeleton remain reviewable as a diff.
 
-## 4. The three suppliers (contract summary — details in `docs/suppliers.md`)
+## 4. The four suppliers (contract summary — details in `docs/suppliers.md`)
 
-All three are **PHP 8.5 + FrankenPHP** HTTP simulators, each with an **admin panel** (`/admin/simulate`, `/admin/state`, `/admin/reset`) for failure injection, and structured JSON logs to stderr (`supplier_id`, `endpoint`, `outcome`). All require `Authorization: Bearer <token>` on business routes; admin routes are unauthenticated.
+All four are **PHP 8.5 + FrankenPHP** HTTP simulators, each with an **admin panel** (`/admin/simulate`, `/admin/state`, `/admin/reset`) for failure injection, and structured JSON logs to stderr (`supplier_id`, `endpoint`, `outcome`). All require `Authorization: Bearer <token>` on business routes; admin routes are unauthenticated.
 
-| | Supplier 1 | Supplier 2 | Supplier 3 |
-|---|---|---|---|
-| Scale | millions | tens of thousands | tens of thousands |
-| Catalog delivery | incremental `jsonl` dump (`since`/`limit`, `X-Next-Since`) + point lookup `GET /api/hotels/{id}` | full `xml` dump (no pagination) | **scroll API** `GET /api/hotels?cursor&limit` (no dump) |
-| Prices | **not in dump** — real-time `POST /api/offers` (TTL 30 min, `offer_id`) | **in dump** (room types + `price_per_night`) | **in scroll** (room types + `price_per_night`) |
-| Rooms | specific rooms (`supplier_room_id`) | **types only** (no room ids, `rooms_count`) | **types only** |
-| Booking | `POST /api/bookings` by `offer_id` + named guests — **synchronous `201`** | `POST /api/booking` by `hotel_id+room_type+nights` + `callback_url` — **`202` + webhook** | `POST /api/booking` by `hotel_id+room_type+nights` — **`202` + status polling** |
-| Cancellation | `POST /api/bookings/{ref}/cancel` (body `{reason}`) — sync `200` | `DELETE /api/booking/{ref}?reason&callback_url` — **`202` + webhook** | `POST /api/cancellations` (body `{booking_ref, reason}`) — **`202` + poll** |
-| Availability | offer-time filter + booking-time `409` | booking-time only, count-based `409` | booking-time only, count-based `409` |
-| Cancellation reasons | `price_changed, client_requested, expired, saga_compensation` | `price_changed, client_requested, saga_compensation` (no `expired`) | same as S2 (no `expired`) |
-| Idempotency | `Idempotency-Key`, 24h TTL, `201/202` replay → `200` | same | same |
-| Port (Compose) | 8081 | 8082 | 8083 |
+| | Supplier 1 | Supplier 2 | Supplier 3 | Supplier 4 |
+|---|---|---|---|---|
+| Scale | millions | tens of thousands | tens of thousands | ~10% of records are 5–10 MiB |
+| Catalog delivery | incremental `jsonl` dump (`since`/`limit`, `X-Next-Since`) + point lookup `GET /api/hotels/{id}` | full `xml` dump (no pagination) | **scroll API** `GET /api/hotels?cursor&limit` (no dump) | incremental `jsonl` dump (`since`/`limit`, `X-Next-Since`) — **chunked-streamed**, byte-bounded pages (~64 MiB media) |
+| Transport quirk | **buffered** + `Content-Length` (by design) | streamed XML | plain JSON | **chunked streaming**, no `Content-Length` + `truncate_dump_after_lines` failure injection |
+| Prices | **not in dump** — real-time `POST /api/offers` (TTL 30 min, `offer_id`) | **in dump** (room types + `price_per_night`) | **in scroll** (room types + `price_per_night`) | **not in dump** (offers are a follow-up) |
+| Rooms | specific rooms (`supplier_room_id`) | **types only** (no room ids, `rooms_count`) | **types only** | specific rooms |
+| Booking | `POST /api/bookings` by `offer_id` + named guests — **synchronous `201`** | `POST /api/booking` by `hotel_id+room_type+nights` + `callback_url` — **`202` + webhook** | `POST /api/booking` by `hotel_id+room_type+nights` — **`202` + status polling** | **none yet — follow-up** |
+| Cancellation | `POST /api/bookings/{ref}/cancel` (body `{reason}`) — sync `200` | `DELETE /api/booking/{ref}?reason&callback_url` — **`202` + webhook** | `POST /api/cancellations` (body `{booking_ref, reason}`) — **`202` + poll** | **none yet — follow-up** |
+| Availability | offer-time filter + booking-time `409` | booking-time only, count-based `409` | booking-time only, count-based `409` | — |
+| Cancellation reasons | `price_changed, client_requested, expired, saga_compensation` | `price_changed, client_requested, saga_compensation` (no `expired`) | same as S2 (no `expired`) | — |
+| Idempotency | `Idempotency-Key`, 24h TTL, `201/202` replay → `200` | same | same | — |
+| Port (Compose) | 8081 | 8082 | 8083 | 8085 |
 
 **Key asymmetries the aggregator must absorb:**
 1. S1 books a **frozen-price `offer_id`** synchronously; S2 re-derives price at booking (drift possible) and delivers the result via **webhook**; S3 re-derives price and delivers via **polling**.
 2. S2/S3 have **no pre-booking availability signal** — availability is only `201/202` vs `409 ROOM_UNAVAILABLE` at booking.
 3. Cancellation is also async for S2/S3, with **three different HTTP shapes** (method + param location + resource).
 4. Room types use three vocabularies (`Standard Double` / `Standard Twin` / `Classic Room`) that must be matched via a persisted link table.
+5. S1 serves **buffered** jsonl with `Content-Length`; S4 serves the *same protocol* **chunked-streamed** with 5–10 MiB records and can cut the stream mid-record — the ingestion buffers where bounded and known, streams otherwise, and treats truncation as a loud failure. S4's snapshots get **tiered**: inline ≤ 256 KiB, zstd blob in minio above.
 
-## 5. Storage & runtime (all 3 sims — just refactored)
+## 5. Storage & runtime (all 4 sims — refactored + S4 added)
 
 Sims are treated as **third parties** with isolated infra. Runtime state was moved **out of PHP process memory** (to avoid leaks under load testing) into:
 
 - **PostgreSQL** (durable): hotel catalog, `bookings`, `reservations` (availability), and S2's `webhooks` outbox.
-- **Redis** (TTL-bounded): idempotency keys, rate-limit buckets, S1 offers. Keys namespaced `s1:`/`s2:`/`s3:`.
+- **Redis** (TTL-bounded): idempotency keys, rate-limit buckets, S1 offers. Keys namespaced `s1:`/`s2:`/`s3:`/`s4:`.
 - **PHP memory**: only admin flags + counters (small, fixed).
 
 Compose has **two Postgres** (`supplier-db` for sims, `app-db` for our services) and **two Redis** (`supplier-redis` shared by sims, `redis` for our services). Each sim uses `DATABASE_URL` + `SUPPLIER{n}_REDIS_URL`.
@@ -90,12 +94,13 @@ Redis client = **`predis/predis`** (pure PHP, no extension). `num 1` workers kep
 Build the app services in **one Symfony 7.4 codebase** (`app/`) with **two runtimes** (modular monolith, DDD + Hexagonal + Clean Architecture):
 
 1. **aggregator** (FrankenPHP web runtime) — canonical model (golden record + provenance bridge), search API, booking SAGA, outbox/inbox, idempotency, caching. The **gateway is folded in** as in-process ports (`SupplierClient`, `CancellationClient`) + per-supplier adapters.
-2. **supplier-ingestion** (`messenger:consume` worker runtime) — pull the 3 catalogs (jsonl/xml/scroll) → normalized events → Postgres queue consumed with `SKIP LOCKED`.
+2. **supplier-ingestion** (`messenger:consume` worker runtime) — pull the 4 catalogs (jsonl/xml/scroll) → normalized events → Postgres queue consumed with `SKIP LOCKED`; S4's oversized snapshots are tiered write-ahead into minio (inline ≤ 256 KiB, blob + ref above).
 
 **Canonical data model (agreed):** golden record + provenance bridge —
-- `canonical_hotels` (`BIGSERIAL id`, city, name, coords, star_rating, …) + `supplier_hotel_links` (FK, `match_method`, `confidence_score`, `is_locked`, `raw_payload JSONB`).
+- `canonical_hotels` (`BIGSERIAL id`, city, name, coords, star_rating, …) + `supplier_hotel_links` (FK, `match_method`, `confidence_score`, `is_locked`, `raw_payload JSONB` — **nullable when tiered**, `raw_payload_ref JSONB` — exactly one of the two is non-null, DB CHECK).
 - `canonical_room_types` + `supplier_room_type_links` (same pattern).
 - **No `supplier_rooms` table** — supplier rooms/types live in `raw_payload`.
+- **Tiered storage (Phase B):** snapshots > 256 KiB become zstd blobs in minio (`supplier-blobs`, content-addressed `{sha256}.zst`), written **write-ahead** (before the page transaction — a crash leaves an orphan, never a dangling ref); the hot path never touches blobs; `ingestion:blob-gc` sweeps orphans, `ingestion:raw-snapshot` reads them back.
 - `HotelMatcher` / `RoomTypeMatcher` ports isolate v1 deterministic matching from v2 fuzzy matching.
 
 **Booking SAGA:** `RESERVE_LOCAL → CALL_SUPPLIER → CONFIRM / COMPENSATING`. Because S2/S3 are async, the client contract is **uniform `202` + `GET /bookings/{id}` status**, and `CALL_SUPPLIER` completes synchronously (S1), via webhook receiver `AWAIT_WEBHOOK` (S2, with `message_id` inbox dedupe), or via polling batch `AWAIT_POLL` (S3). Cancellation is async too and compensation must await its terminal event.
@@ -129,6 +134,15 @@ docker compose up -d
 docker compose exec supplier1-sim php bin/generate-fixtures supplier1 --hotels=100
 docker compose exec supplier2-sim php bin/generate-fixtures supplier2 --hotels=100
 docker compose exec supplier3-sim php bin/generate-fixtures supplier3 --hotels=5000
+docker compose exec supplier4-sim php bin/generate-fixtures supplier4 --hotels=200   # 20 rich (~5-10 MiB each)
+
+# pull each supplier into the canonical store
+docker compose exec aggregator-worker php bin/console ingestion:pull s1   # s2, s3, s4 likewise
+# tiered blobs: inspect / garbage-collect
+docker compose exec aggregator-worker php bin/console ingestion:raw-snapshot s4 S4-H-000010        # fetch the blob body
+docker compose exec aggregator-worker php bin/console ingestion:raw-snapshot s4 S4-H-000010 --info # just the pointer
+docker compose exec aggregator-worker php bin/console ingestion:blob-gc --dry-run                   # report orphans
+docker compose exec aggregator-worker php bin/console ingestion:blob-gc                             # sweep them (7-day grace)
 ```
 
 App (`app/`) — Symfony 7.4, **requires PHP 8.5** (`XMLReader::fromStream()`):
@@ -178,7 +192,7 @@ docker network create st && docker run -d --name st-pg --network st -e POSTGRES_
        php:8.5-cli bash -lc "apt-get update -qq && apt-get install -y -qq libpq-dev && docker-php-ext-install pdo_pgsql && php vendor/bin/phpunit"
 ```
 
-Test counts at last full run: **S1 = 42, S2 = 54, S3 = 45** (all green).
+Test counts at last full run: **S1 = 42, S2 = 54, S3 = 45, S4 = 21** (all green).
 
 ## 9. Conventions & gotchas
 

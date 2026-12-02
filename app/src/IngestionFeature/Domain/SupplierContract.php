@@ -23,17 +23,31 @@ final class SupplierContract
     }
 
     /**
-     * S1/S2/S3 share the same limits today; S4 (tiered storage) gets its own.
+     * S1/S2/S3 share small-record limits (256 KiB). S4 legitimately allows
+     * huge records — that is its reason to exist — capped at 16 MiB: above
+     * the cap even S4 is rejected into quarantine. The 256 KiB *inline*
+     * threshold is NOT here: it is a storage policy (SnapshotTierPolicy),
+     * not a contract limit.
      */
     public static function for(string $supplierCode): self
     {
-        return new self(
-            supplierCode: $supplierCode,
-            maxRecordBytes: 262_144, // 256 KiB — the old stopgap cap becomes a reject limit
-            maxDescriptionChars: 10_000,
-            maxPhotos: 20,
-            maxPhotoUrlChars: 2_048,
-            maxRooms: 500,
-        );
+        return match ($supplierCode) {
+            's4' => new self(
+                supplierCode: $supplierCode,
+                maxRecordBytes: 16 * 1024 * 1024, // 16 MiB
+                maxDescriptionChars: 10_000,
+                maxPhotos: 20,
+                maxPhotoUrlChars: 2_048,
+                maxRooms: 500,
+            ),
+            default => new self(
+                supplierCode: $supplierCode,
+                maxRecordBytes: 262_144, // 256 KiB — the old stopgap cap becomes a reject limit
+                maxDescriptionChars: 10_000,
+                maxPhotos: 20,
+                maxPhotoUrlChars: 2_048,
+                maxRooms: 500,
+            ),
+        };
     }
 }

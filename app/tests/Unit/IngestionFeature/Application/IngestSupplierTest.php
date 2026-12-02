@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Tests\Unit\IngestionFeature\Application;
 
 use App\CatalogFeature\API\Event\NormalizedHotelEvent;
+use App\CatalogFeature\Domain\Repository\RawPayloadRef;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
+use App\CatalogFeature\Domain\Repository\SupplierHotelLinkSnapshot;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\API\Service\PullPage;
@@ -14,10 +16,14 @@ use App\IngestionFeature\Application\IngestSupplier;
 use App\IngestionFeature\Domain\ContractValidator;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use App\IngestionFeature\Domain\QuarantinedRecord;
+use App\IngestionFeature\Domain\Repository\BlobObject;
+use App\IngestionFeature\Domain\Repository\BlobStoreInterface;
+use App\IngestionFeature\Domain\Repository\CompressorInterface;
 use App\IngestionFeature\Domain\Repository\QuarantineStoreInterface;
 use App\IngestionFeature\Domain\Repository\ClaimedBatch;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
 use App\IngestionFeature\Domain\Repository\SupplierPullCursorStoreInterface;
+use App\IngestionFeature\Domain\SnapshotTierPolicy;
 use App\Shared\Domain\Port\CounterInterface;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use PHPUnit\Framework\TestCase;
@@ -28,7 +34,8 @@ use Psr\Log\NullLogger;
  * supplier contract is rejected WHOLE into quarantine (nothing silently
  * truncated). Phase A+B: the pull batches — one transaction per PAGE, with
  * multi-row upsertRawMany/appendMany, and the supplier cursor is persisted
- * AFTER the page is durably written.
+ * AFTER the page is durably written. Phase B: records over the inline
+ * threshold are tiered WRITE-AHEAD (blob PUT before the page transaction).
  */
 final class IngestSupplierTest extends TestCase
 {
@@ -89,16 +96,7 @@ final class IngestSupplierTest extends TestCase
             }
         };
 
-        $ingest = new IngestSupplier(
-            $unitOfWork,
-            $links,
-            $outbox,
-            $this->cursorStore(),
-            $quarantine,
-            new ContractValidator(),
-            $counter,
-            new NullLogger(),
-        );
+        $ingest = $this->ingest($unitOfWork, $links, $outbox, $this->cursorStore(), $quarantine, $counter);
 
         // the violating record is rejected, the compliant one still flows
         self::assertSame(1, $ingest->ingest('s1', $source));
@@ -133,7 +131,7 @@ final class IngestSupplierTest extends TestCase
                 return null;
             }
 
-            public function upsertRaw(string $supplierCode, string $supplierHotelId, array $rawPayload): void
+            public function upsertRaw(string $supplierCode, string $supplierHotelId, ?array $rawPayload, ?RawPayloadRef $rawPayloadRef = null): void
             {
             }
 
@@ -143,7 +141,7 @@ final class IngestSupplierTest extends TestCase
                 $this->rowsInLastBatch = count($rows);
             }
 
-            public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, array $rawPayload): void
+            public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, ?array $rawPayload, ?RawPayloadRef $rawPayloadRef = null): void
             {
             }
         };
@@ -190,7 +188,7 @@ final class IngestSupplierTest extends TestCase
         };
 
         $store = $this->cursorStore();
-        $ingest = new IngestSupplier($unitOfWork, $links, $outbox, $store, $this->quarantine(), new ContractValidator(), $this->counter(), new NullLogger());
+        $ingest = $this->ingest($unitOfWork, $links, $outbox, $store, $this->quarantine(), $this->counter());
         self::assertSame(3, $ingest->ingest('s1', $source));
 
         self::assertSame(2, $unitOfWork->transactions);          // one tx per PAGE, not per hotel
@@ -225,11 +223,127 @@ final class IngestSupplierTest extends TestCase
         };
 
         $store = $this->cursorStore(['s1' => 'stored-cursor']);
-        $ingest = new IngestSupplier($this->unitOfWork(), $this->links(), $this->outbox(), $store, $this->quarantine(), new ContractValidator(), $this->counter(), new NullLogger());
+        $ingest = $this->ingest($this->unitOfWork(), $this->links(), $this->outbox(), $store, $this->quarantine(), $this->counter());
 
         $ingest->ingest('s1', $source, $store->get('s1'));
 
         self::assertSame('stored-cursor', $source->receivedCursor);
+    }
+
+    public function testHugeRecordIsTieredWriteAheadWithARef(): void
+    {
+        $events = [];
+        $blobStore = $this->blobStore($events);
+        $links = $this->links();
+        $unitOfWork = $this->unitOfWork($events);
+        $counter = $this->counter();
+
+        $body = str_repeat('x', 300_000); // > 256 KiB inline threshold, < 16 MiB s4 contract
+
+        $source = new class($body) implements CatalogSourceInterface {
+            public function __construct(private readonly string $body)
+            {
+            }
+
+            public function pullShape(): PullShape
+            {
+                return PullShape::PerPage;
+            }
+
+            public function pull(?string $cursor = null): \Generator
+            {
+                yield new PullPage([
+                    new NormalizedHotel(
+                        supplierCode: 's4',
+                        supplierHotelId: 'S4-H-000010',
+                        name: 'Rich Hotel',
+                        city: 'Moscow',
+                        address: null,
+                        latitude: '55.7',
+                        longitude: '37.6',
+                        starRating: 4,
+                        description: null,
+                        checkInTime: null,
+                        checkOutTime: null,
+                        photos: [],
+                        amenities: [],
+                        rooms: [],
+                        updatedAt: new \DateTimeImmutable('2026-01-01T00:10:03Z'),
+                        rawPayload: ['name' => 'Rich Hotel', 'media' => $this->body],
+                        rawBody: $this->body,
+                    ),
+                ], null);
+            }
+        };
+
+        $ingest = $this->ingest($unitOfWork, $links, $this->outbox(), $this->cursorStore(), $this->quarantine(), $counter, $blobStore);
+        self::assertSame(1, $ingest->ingest('s4', $source));
+
+        // write-ahead: the blob PUT happened BEFORE the page transaction began
+        self::assertSame(1, $blobStore->puts);
+        self::assertSame(['blob-put', 'tx-begin'], $events, 'the PUT must precede the transaction');
+
+        $objectKey = hash('sha256', $body) . '.zst';
+        self::assertArrayHasKey($objectKey, $blobStore->objects);
+        self::assertStringStartsWith('compressed:', $blobStore->objects[$objectKey]);
+
+        // the snapshot carries the ref, not the payload
+        $batch = $links->lastBatch;
+        self::assertCount(1, $batch);
+        $snapshot = $batch[0];
+        self::assertInstanceOf(SupplierHotelLinkSnapshot::class, $snapshot);
+        self::assertNull($snapshot->rawPayload);
+        self::assertNotNull($snapshot->rawPayloadRef);
+        self::assertSame($objectKey, $snapshot->rawPayloadRef->objectKey);
+        self::assertSame(strlen($body), $snapshot->rawPayloadRef->sizeBytes);
+        self::assertSame(hash('sha256', $body), $snapshot->rawPayloadRef->sha256);
+        self::assertTrue($snapshot->rawPayloadRef->compressed);
+
+        self::assertSame(1, $counter->counts['ingestion.tiered'] ?? 0);
+    }
+
+    public function testSmallRecordStaysInlineAndNeverTouchesTheBlobStore(): void
+    {
+        $blobStore = $this->blobStore();
+        $links = $this->links();
+
+        $source = new class implements CatalogSourceInterface {
+            public function pullShape(): PullShape
+            {
+                return PullShape::PerPage;
+            }
+
+            public function pull(?string $cursor = null): \Generator
+            {
+                yield new PullPage([
+                    new NormalizedHotel(
+                        supplierCode: 's4',
+                        supplierHotelId: 'S4-H-000001',
+                        name: 'Small',
+                        city: 'Moscow',
+                        address: null,
+                        latitude: '55.7',
+                        longitude: '37.6',
+                        starRating: 4,
+                        description: null,
+                        checkInTime: null,
+                        checkOutTime: null,
+                        photos: [],
+                        amenities: [],
+                        rooms: [],
+                        updatedAt: new \DateTimeImmutable('2026-01-01T00:10:03Z'),
+                        rawPayload: ['name' => 'Small'],
+                    ),
+                ], null);
+            }
+        };
+
+        $ingest = $this->ingest($this->unitOfWork(), $links, $this->outbox(), $this->cursorStore(), $this->quarantine(), $this->counter(), $blobStore);
+        self::assertSame(1, $ingest->ingest('s4', $source));
+
+        self::assertSame(0, $blobStore->puts, 'small records must stay inline');
+        self::assertNotNull($links->lastBatch[0]->rawPayload);
+        self::assertNull($links->lastBatch[0]->rawPayloadRef);
     }
 
     /**
@@ -260,6 +374,75 @@ final class IngestSupplierTest extends TestCase
             public function increment(string $metric, int $delta = 1): void
             {
                 $this->counts[$metric] = ($this->counts[$metric] ?? 0) + $delta;
+            }
+        };
+    }
+
+    /**
+     * @param list<string>|null $events
+     *
+     * @return BlobStoreInterface&object{puts: int, objects: array<string, string>}
+     */
+    private function blobStore(?array &$events = null): BlobStoreInterface
+    {
+        return new class($events) implements BlobStoreInterface {
+            public int $puts = 0;
+
+            /** @var array<string, string> */
+            public array $objects = [];
+
+            /**
+             * @param list<string>|null $events
+             */
+            public function __construct(public ?array &$events = null)
+            {
+            }
+
+            public function put(string $objectKey, string $body): void
+            {
+                $this->puts++;
+                $this->objects[$objectKey] = $body;
+                $this->events[] = 'blob-put';
+            }
+
+            public function get(string $objectKey): string
+            {
+                return $this->objects[$objectKey];
+            }
+
+            public function list(): iterable
+            {
+                foreach ($this->objects as $key => $body) {
+                    yield new BlobObject($key, strlen($body), null);
+                }
+            }
+
+            public function delete(string $objectKey): void
+            {
+                unset($this->objects[$objectKey]);
+            }
+        };
+    }
+
+    /**
+     * @return CompressorInterface&object{compressed: list<string>}
+     */
+    private function compressor(): CompressorInterface
+    {
+        return new class implements CompressorInterface {
+            /** @var list<string> */
+            public array $compressed = [];
+
+            public function compress(string $body): string
+            {
+                $this->compressed[] = $body;
+
+                return 'compressed:' . $body;
+            }
+
+            public function decompress(string $blob): string
+            {
+                return substr($blob, strlen('compressed:'));
             }
         };
     }
@@ -302,25 +485,41 @@ final class IngestSupplierTest extends TestCase
     }
 
     /**
+     * @param list<string>|null $events
+     *
      * @return UnitOfWorkInterface&object{transactions: int}
      */
-    private function unitOfWork(): UnitOfWorkInterface
+    private function unitOfWork(?array &$events = null): UnitOfWorkInterface
     {
-        return new class implements UnitOfWorkInterface {
+        return new class($events) implements UnitOfWorkInterface {
             public int $transactions = 0;
+
+            /**
+             * @param list<string>|null $events
+             */
+            public function __construct(public ?array &$events = null)
+            {
+            }
 
             public function transactional(callable $operation): mixed
             {
                 ++$this->transactions;
+                $this->events[] = 'tx-begin';
 
                 return $operation();
             }
         };
     }
 
+    /**
+     * @return SupplierHotelLinkRepositoryInterface&object{lastBatch: list<SupplierHotelLinkSnapshot>}
+     */
     private function links(): SupplierHotelLinkRepositoryInterface
     {
         return new class implements SupplierHotelLinkRepositoryInterface {
+            /** @var list<SupplierHotelLinkSnapshot> */
+            public array $lastBatch = [];
+
             public function find(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
             {
                 return null;
@@ -331,15 +530,16 @@ final class IngestSupplierTest extends TestCase
                 return null;
             }
 
-            public function upsertRaw(string $supplierCode, string $supplierHotelId, array $rawPayload): void
+            public function upsertRaw(string $supplierCode, string $supplierHotelId, ?array $rawPayload, ?RawPayloadRef $rawPayloadRef = null): void
             {
             }
 
             public function upsertRawMany(array $rows): void
             {
+                $this->lastBatch = $rows;
             }
 
-            public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, array $rawPayload): void
+            public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, ?array $rawPayload, ?RawPayloadRef $rawPayloadRef = null): void
             {
             }
         };
@@ -375,5 +575,29 @@ final class IngestSupplierTest extends TestCase
                 $this->written[$supplierCode][] = $cursor;
             }
         };
+    }
+
+    private function ingest(
+        UnitOfWorkInterface $unitOfWork,
+        SupplierHotelLinkRepositoryInterface $links,
+        OutboxRepositoryInterface $outbox,
+        SupplierPullCursorStoreInterface $cursorStore,
+        QuarantineStoreInterface $quarantine,
+        CounterInterface $counter,
+        ?BlobStoreInterface $blobStore = null,
+    ): IngestSupplier {
+        return new IngestSupplier(
+            $unitOfWork,
+            $links,
+            $outbox,
+            $cursorStore,
+            $quarantine,
+            new ContractValidator(),
+            $counter,
+            new NullLogger(),
+            $blobStore ?? $this->blobStore(),
+            $this->compressor(),
+            new SnapshotTierPolicy(262_144),
+        );
     }
 }

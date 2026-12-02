@@ -69,6 +69,14 @@ abstract class IngestionFunctionalTestCase extends KernelTestCase
                 \App\IngestionFeature\Infrastructure\Persistence\Doctrine\Entity\RawQuarantine::class,
             ],
         ));
+
+        // SchemaTool cannot express the tier invariant (Doctrine attributes have
+        // no CHECK support) — mirror the migration explicitly.
+        $this->entityManager->getConnection()->executeStatement(
+            'ALTER TABLE supplier_hotel_links
+             ADD CONSTRAINT chk_supplier_hotel_links_raw_tier
+             CHECK ((raw_payload IS NULL) <> (raw_payload_ref IS NULL))',
+        );
     }
 
     protected function seedVocabulary(): void

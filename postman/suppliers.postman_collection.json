@@ -1,366 +1,807 @@
 {
-  "info": {
-    "_postman_id": "hotel-suppliers-collection",
-    "name": "Hotel Suppliers (S1/S2/S3)",
-    "description": "All three supplier simulators. Set the collection variables (bases + bearer tokens) after import, or edit them here.",
-    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
-  },
-  "variable": [
-    { "key": "supplier1_base", "value": "http://localhost:8081" },
-    { "key": "supplier2_base", "value": "http://localhost:8082" },
-    { "key": "supplier3_base", "value": "http://localhost:8083" },
-    { "key": "supplier1_token", "value": "supplier1-dev-token" },
-    { "key": "supplier2_token", "value": "supplier2-dev-token" },
-    { "key": "supplier3_token", "value": "supplier3-dev-token" }
-  ],
-  "item": [
-    {
-      "name": "Supplier 1",
-      "item": [
-        {
-          "name": "Dump hotels (JSONL)",
-          "request": {
-            "method": "GET",
-            "header": [{ "key": "Authorization", "value": "Bearer {{supplier1_token}}" }],
-            "url": {
-              "raw": "{{supplier1_base}}/dump/hotels.jsonl?limit=10",
-              "host": ["{{supplier1_base}}"],
-              "path": ["dump", "hotels.jsonl"],
-              "query": [
-                { "key": "limit", "value": "10", "description": "1..10000" },
-                { "key": "since", "value": "", "disabled": true }
-              ]
-            }
-          }
-        },
-        {
-          "name": "Get hotel by id",
-          "request": {
-            "method": "GET",
-            "header": [{ "key": "Authorization", "value": "Bearer {{supplier1_token}}" }],
-            "url": {
-              "raw": "{{supplier1_base}}/api/hotels/:supplier_hotel_id",
-              "host": ["{{supplier1_base}}"],
-              "path": ["api", "hotels", ":supplier_hotel_id"],
-              "variable": [{ "key": "supplier_hotel_id", "value": "S1-H-000001" }]
-            }
-          }
-        },
-        {
-          "name": "Get offers",
-          "request": {
-            "method": "POST",
-            "header": [
-              { "key": "Authorization", "value": "Bearer {{supplier1_token}}" },
-              { "key": "Content-Type", "value": "application/json" }
-            ],
-            "url": {
-              "raw": "{{supplier1_base}}/api/offers",
-              "host": ["{{supplier1_base}}"],
-              "path": ["api", "offers"]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"hotel_id\": \"S1-H-000001\",\n  \"check_in\": \"2026-12-01\",\n  \"check_out\": \"2026-12-05\",\n  \"guests\": 1\n}",
-              "options": { "raw": { "language": "json" } }
-            }
-          }
-        },
-        {
-          "name": "Book offer",
-          "request": {
-            "method": "POST",
-            "header": [
-              { "key": "Authorization", "value": "Bearer {{supplier1_token}}" },
-              { "key": "Content-Type", "value": "application/json" },
-              { "key": "Idempotency-Key", "value": "{{$guid}}" }
-            ],
-            "url": {
-              "raw": "{{supplier1_base}}/api/bookings",
-              "host": ["{{supplier1_base}}"],
-              "path": ["api", "bookings"]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"offer_id\": \"S1-OFFER-REPLACE_ME\",\n  \"guests\": [\n    { \"first_name\": \"Ada\", \"last_name\": \"Lovelace\", \"passport\": \"P123456\" }\n  ]\n}",
-              "options": { "raw": { "language": "json" } }
-            }
-          }
-        },
-        {
-          "name": "Cancel booking",
-          "request": {
-            "method": "POST",
-            "header": [
-              { "key": "Authorization", "value": "Bearer {{supplier1_token}}" },
-              { "key": "Content-Type", "value": "application/json" },
-              { "key": "Idempotency-Key", "value": "{{$guid}}" }
-            ],
-            "url": {
-              "raw": "{{supplier1_base}}/api/bookings/:booking_ref/cancel",
-              "host": ["{{supplier1_base}}"],
-              "path": ["api", "bookings", ":booking_ref", "cancel"],
-              "variable": [{ "key": "booking_ref", "value": "S1-BK-REPLACE_ME" }]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"reason\": \"client_requested\"\n}",
-              "options": { "raw": { "language": "json" } }
-            }
-          }
-        },
-        {
-          "name": "Admin: simulate failures",
-          "request": {
-            "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "url": {
-              "raw": "{{supplier1_base}}/admin/simulate",
-              "host": ["{{supplier1_base}}"],
-              "path": ["admin", "simulate"]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"mode\": \"up\",\n  \"latency_ms\": 0,\n  \"error_rate\": 0.0,\n  \"cancel_reject\": false,\n  \"mutate_dump\": false\n}",
-              "options": { "raw": { "language": "json" } }
-            }
-          }
-        },
-        {
-          "name": "Admin: state",
-          "request": {
-            "method": "GET",
-            "url": {
-              "raw": "{{supplier1_base}}/admin/state",
-              "host": ["{{supplier1_base}}"],
-              "path": ["admin", "state"]
-            }
-          }
-        },
-        {
-          "name": "Admin: reset",
-          "request": {
-            "method": "POST",
-            "url": {
-              "raw": "{{supplier1_base}}/admin/reset",
-              "host": ["{{supplier1_base}}"],
-              "path": ["admin", "reset"]
-            }
-          }
-        }
-      ]
+    "info": {
+        "_postman_id": "hotel-suppliers-collection",
+        "name": "Hotel Suppliers (S1/S2/S3/S4)",
+        "description": "All four supplier simulators. Set the collection variables (bases + bearer tokens) after import, or edit them here.",
+        "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
     },
-    {
-      "name": "Supplier 2",
-      "item": [
+    "variable": [
         {
-          "name": "Dump hotels (XML)",
-          "request": {
-            "method": "GET",
-            "header": [{ "key": "Authorization", "value": "Bearer {{supplier2_token}}" }],
-            "url": {
-              "raw": "{{supplier2_base}}/dump/hotels.xml",
-              "host": ["{{supplier2_base}}"],
-              "path": ["dump", "hotels.xml"]
-            }
-          }
+            "key": "supplier1_base",
+            "value": "http://localhost:8081"
         },
         {
-          "name": "Book (async webhook)",
-          "request": {
-            "method": "POST",
-            "header": [
-              { "key": "Authorization", "value": "Bearer {{supplier2_token}}" },
-              { "key": "Content-Type", "value": "application/json" },
-              { "key": "Idempotency-Key", "value": "{{$guid}}" }
-            ],
-            "url": {
-              "raw": "{{supplier2_base}}/api/booking",
-              "host": ["{{supplier2_base}}"],
-              "path": ["api", "booking"]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"hotel_id\": \"S2-H-00001\",\n  \"room_type\": \"Standard Twin\",\n  \"nights\": 4,\n  \"guests\": [ { \"first_name\": \"Ada\", \"last_name\": \"Lovelace\", \"passport\": \"P123456\" } ],\n  \"callback_url\": \"http://localhost:9999/hook\"\n}",
-              "options": { "raw": { "language": "json" } }
-            }
-          }
+            "key": "supplier2_base",
+            "value": "http://localhost:8082"
         },
         {
-          "name": "Cancel (async webhook, DELETE + query)",
-          "request": {
-            "method": "DELETE",
-            "url": {
-              "raw": "{{supplier2_base}}/api/booking/:booking_ref?reason=client_requested&callback_url=http%3A%2F%2Flocalhost%3A9999%2Fhook",
-              "host": ["{{supplier2_base}}"],
-              "path": ["api", "booking", ":booking_ref"],
-              "variable": [{ "key": "booking_ref", "value": "S2-BK-REPLACE_ME" }],
-              "query": [
-                { "key": "reason", "value": "client_requested" },
-                { "key": "callback_url", "value": "http://localhost:9999/hook" }
-              ]
-            },
-            "header": [
-              { "key": "Authorization", "value": "Bearer {{supplier2_token}}" },
-              { "key": "Idempotency-Key", "value": "{{$guid}}" }
+            "key": "supplier3_base",
+            "value": "http://localhost:8083"
+        },
+        {
+            "key": "supplier1_token",
+            "value": "supplier1-dev-token"
+        },
+        {
+            "key": "supplier2_token",
+            "value": "supplier2-dev-token"
+        },
+        {
+            "key": "supplier3_token",
+            "value": "supplier3-dev-token"
+        },
+        {
+            "key": "s4_base",
+            "value": "http://localhost:8085"
+        },
+        {
+            "key": "s4_token",
+            "value": "supplier4-dev-token"
+        },
+        {
+            "key": "s4_since",
+            "value": "2026-01-01T00:00:00Z"
+        }
+    ],
+    "item": [
+        {
+            "name": "Supplier 1",
+            "item": [
+                {
+                    "name": "Dump hotels (JSONL)",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{supplier1_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{supplier1_base}}/dump/hotels.jsonl?limit=10",
+                            "host": [
+                                "{{supplier1_base}}"
+                            ],
+                            "path": [
+                                "dump",
+                                "hotels.jsonl"
+                            ],
+                            "query": [
+                                {
+                                    "key": "limit",
+                                    "value": "10",
+                                    "description": "1..10000"
+                                },
+                                {
+                                    "key": "since",
+                                    "value": "",
+                                    "disabled": true
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "Get hotel by id",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{supplier1_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{supplier1_base}}/api/hotels/:supplier_hotel_id",
+                            "host": [
+                                "{{supplier1_base}}"
+                            ],
+                            "path": [
+                                "api",
+                                "hotels",
+                                ":supplier_hotel_id"
+                            ],
+                            "variable": [
+                                {
+                                    "key": "supplier_hotel_id",
+                                    "value": "S1-H-000001"
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "Get offers",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{supplier1_token}}"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{supplier1_base}}/api/offers",
+                            "host": [
+                                "{{supplier1_base}}"
+                            ],
+                            "path": [
+                                "api",
+                                "offers"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"hotel_id\": \"S1-H-000001\",\n  \"check_in\": \"2026-12-01\",\n  \"check_out\": \"2026-12-05\",\n  \"guests\": 1\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Book offer",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{supplier1_token}}"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Idempotency-Key",
+                                "value": "{{$guid}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{supplier1_base}}/api/bookings",
+                            "host": [
+                                "{{supplier1_base}}"
+                            ],
+                            "path": [
+                                "api",
+                                "bookings"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"offer_id\": \"S1-OFFER-REPLACE_ME\",\n  \"guests\": [\n    { \"first_name\": \"Ada\", \"last_name\": \"Lovelace\", \"passport\": \"P123456\" }\n  ]\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Cancel booking",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{supplier1_token}}"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Idempotency-Key",
+                                "value": "{{$guid}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{supplier1_base}}/api/bookings/:booking_ref/cancel",
+                            "host": [
+                                "{{supplier1_base}}"
+                            ],
+                            "path": [
+                                "api",
+                                "bookings",
+                                ":booking_ref",
+                                "cancel"
+                            ],
+                            "variable": [
+                                {
+                                    "key": "booking_ref",
+                                    "value": "S1-BK-REPLACE_ME"
+                                }
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"reason\": \"client_requested\"\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Admin: simulate failures",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{supplier1_base}}/admin/simulate",
+                            "host": [
+                                "{{supplier1_base}}"
+                            ],
+                            "path": [
+                                "admin",
+                                "simulate"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"mode\": \"up\",\n  \"latency_ms\": 0,\n  \"error_rate\": 0.0,\n  \"cancel_reject\": false,\n  \"mutate_dump\": false\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Admin: state",
+                    "request": {
+                        "method": "GET",
+                        "url": {
+                            "raw": "{{supplier1_base}}/admin/state",
+                            "host": [
+                                "{{supplier1_base}}"
+                            ],
+                            "path": [
+                                "admin",
+                                "state"
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "Admin: reset",
+                    "request": {
+                        "method": "POST",
+                        "url": {
+                            "raw": "{{supplier1_base}}/admin/reset",
+                            "host": [
+                                "{{supplier1_base}}"
+                            ],
+                            "path": [
+                                "admin",
+                                "reset"
+                            ]
+                        }
+                    }
+                }
             ]
-          }
         },
         {
-          "name": "Admin: simulate failures",
-          "request": {
-            "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "url": {
-              "raw": "{{supplier2_base}}/admin/simulate",
-              "host": ["{{supplier2_base}}"],
-              "path": ["admin", "simulate"]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"mode\": \"up\",\n  \"latency_ms\": 0,\n  \"error_rate\": 0.0,\n  \"cancel_reject\": false,\n  \"regenerate_dump\": false,\n  \"webhook_delay_seconds\": 0,\n  \"booking_reject\": false\n}",
-              "options": { "raw": { "language": "json" } }
-            }
-          }
+            "name": "Supplier 2",
+            "item": [
+                {
+                    "name": "Dump hotels (XML)",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{supplier2_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{supplier2_base}}/dump/hotels.xml",
+                            "host": [
+                                "{{supplier2_base}}"
+                            ],
+                            "path": [
+                                "dump",
+                                "hotels.xml"
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "Book (async webhook)",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{supplier2_token}}"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Idempotency-Key",
+                                "value": "{{$guid}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{supplier2_base}}/api/booking",
+                            "host": [
+                                "{{supplier2_base}}"
+                            ],
+                            "path": [
+                                "api",
+                                "booking"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"hotel_id\": \"S2-H-00001\",\n  \"room_type\": \"Standard Twin\",\n  \"nights\": 4,\n  \"guests\": [ { \"first_name\": \"Ada\", \"last_name\": \"Lovelace\", \"passport\": \"P123456\" } ],\n  \"callback_url\": \"http://localhost:9999/hook\"\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Cancel (async webhook, DELETE + query)",
+                    "request": {
+                        "method": "DELETE",
+                        "url": {
+                            "raw": "{{supplier2_base}}/api/booking/:booking_ref?reason=client_requested&callback_url=http%3A%2F%2Flocalhost%3A9999%2Fhook",
+                            "host": [
+                                "{{supplier2_base}}"
+                            ],
+                            "path": [
+                                "api",
+                                "booking",
+                                ":booking_ref"
+                            ],
+                            "variable": [
+                                {
+                                    "key": "booking_ref",
+                                    "value": "S2-BK-REPLACE_ME"
+                                }
+                            ],
+                            "query": [
+                                {
+                                    "key": "reason",
+                                    "value": "client_requested"
+                                },
+                                {
+                                    "key": "callback_url",
+                                    "value": "http://localhost:9999/hook"
+                                }
+                            ]
+                        },
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{supplier2_token}}"
+                            },
+                            {
+                                "key": "Idempotency-Key",
+                                "value": "{{$guid}}"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "name": "Admin: simulate failures",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{supplier2_base}}/admin/simulate",
+                            "host": [
+                                "{{supplier2_base}}"
+                            ],
+                            "path": [
+                                "admin",
+                                "simulate"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"mode\": \"up\",\n  \"latency_ms\": 0,\n  \"error_rate\": 0.0,\n  \"cancel_reject\": false,\n  \"regenerate_dump\": false,\n  \"webhook_delay_seconds\": 0,\n  \"booking_reject\": false\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Admin: state",
+                    "request": {
+                        "method": "GET",
+                        "url": {
+                            "raw": "{{supplier2_base}}/admin/state",
+                            "host": [
+                                "{{supplier2_base}}"
+                            ],
+                            "path": [
+                                "admin",
+                                "state"
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "Admin: reset",
+                    "request": {
+                        "method": "POST",
+                        "url": {
+                            "raw": "{{supplier2_base}}/admin/reset",
+                            "host": [
+                                "{{supplier2_base}}"
+                            ],
+                            "path": [
+                                "admin",
+                                "reset"
+                            ]
+                        }
+                    }
+                }
+            ]
         },
         {
-          "name": "Admin: state",
-          "request": {
-            "method": "GET",
-            "url": {
-              "raw": "{{supplier2_base}}/admin/state",
-              "host": ["{{supplier2_base}}"],
-              "path": ["admin", "state"]
-            }
-          }
+            "name": "Supplier 3",
+            "item": [
+                {
+                    "name": "Scroll hotels",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{supplier3_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{supplier3_base}}/api/hotels?limit=10",
+                            "host": [
+                                "{{supplier3_base}}"
+                            ],
+                            "path": [
+                                "api",
+                                "hotels"
+                            ],
+                            "query": [
+                                {
+                                    "key": "limit",
+                                    "value": "10",
+                                    "description": "1..1000"
+                                },
+                                {
+                                    "key": "cursor",
+                                    "value": "",
+                                    "disabled": true
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "Book (async polling)",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{supplier3_token}}"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Idempotency-Key",
+                                "value": "{{$guid}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{supplier3_base}}/api/booking",
+                            "host": [
+                                "{{supplier3_base}}"
+                            ],
+                            "path": [
+                                "api",
+                                "booking"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"hotel_id\": \"S3-H-00001\",\n  \"room_type\": \"Classic Room\",\n  \"nights\": 4,\n  \"guests\": [ { \"first_name\": \"Ada\", \"last_name\": \"Lovelace\", \"passport\": \"P123456\" } ]\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Booking status (poll)",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{supplier3_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{supplier3_base}}/api/booking/:booking_ref/status",
+                            "host": [
+                                "{{supplier3_base}}"
+                            ],
+                            "path": [
+                                "api",
+                                "booking",
+                                ":booking_ref",
+                                "status"
+                            ],
+                            "variable": [
+                                {
+                                    "key": "booking_ref",
+                                    "value": "S3-BK-REPLACE_ME"
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "Cancel (async polling)",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{supplier3_token}}"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Idempotency-Key",
+                                "value": "{{$guid}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{supplier3_base}}/api/cancellations",
+                            "host": [
+                                "{{supplier3_base}}"
+                            ],
+                            "path": [
+                                "api",
+                                "cancellations"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"booking_ref\": \"S3-BK-REPLACE_ME\",\n  \"reason\": \"client_requested\"\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Admin: simulate failures",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{supplier3_base}}/admin/simulate",
+                            "host": [
+                                "{{supplier3_base}}"
+                            ],
+                            "path": [
+                                "admin",
+                                "simulate"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"mode\": \"up\",\n  \"latency_ms\": 0,\n  \"error_rate\": 0.0,\n  \"cancel_reject\": false,\n  \"booking_reject\": false,\n  \"confirm_after_seconds\": 5\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Admin: state",
+                    "request": {
+                        "method": "GET",
+                        "url": {
+                            "raw": "{{supplier3_base}}/admin/state",
+                            "host": [
+                                "{{supplier3_base}}"
+                            ],
+                            "path": [
+                                "admin",
+                                "state"
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "Admin: reset",
+                    "request": {
+                        "method": "POST",
+                        "url": {
+                            "raw": "{{supplier3_base}}/admin/reset",
+                            "host": [
+                                "{{supplier3_base}}"
+                            ],
+                            "path": [
+                                "admin",
+                                "reset"
+                            ]
+                        }
+                    }
+                }
+            ]
         },
         {
-          "name": "Admin: reset",
-          "request": {
-            "method": "POST",
-            "url": {
-              "raw": "{{supplier2_base}}/admin/reset",
-              "host": ["{{supplier2_base}}"],
-              "path": ["admin", "reset"]
-            }
-          }
+            "name": "Supplier 4",
+            "item": [
+                {
+                    "name": "Dump hotels (jsonl, chunked-streamed)",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{s4_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{s4_base}}/dump/hotels.jsonl?limit=1000",
+                            "host": [
+                                "{{s4_base}}"
+                            ],
+                            "path": [
+                                "dump",
+                                "hotels.jsonl"
+                            ],
+                            "query": [
+                                {
+                                    "key": "limit",
+                                    "value": "1000"
+                                }
+                            ]
+                        },
+                        "description": "Chunked streaming, no Content-Length. Byte-bounded pages (~64 MiB media); X-Next-Since on full pages. ~10% of records carry a 5-10 MiB media field."
+                    }
+                },
+                {
+                    "name": "Dump with since cursor",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{s4_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{s4_base}}/dump/hotels.jsonl?since={{s4_since}}&limit=100",
+                            "host": [
+                                "{{s4_base}}"
+                            ],
+                            "path": [
+                                "dump",
+                                "hotels.jsonl"
+                            ],
+                            "query": [
+                                {
+                                    "key": "since",
+                                    "value": "{{s4_since}}"
+                                },
+                                {
+                                    "key": "limit",
+                                    "value": "100"
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "Simulate failure (mode / error_rate / truncation)",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\"mode\":\"up\",\"latency_ms\":0,\"error_rate\":0,\"truncate_dump_after_lines\":0,\"mutate_dump\":false}"
+                        },
+                        "url": {
+                            "raw": "{{s4_base}}/admin/simulate",
+                            "host": [
+                                "{{s4_base}}"
+                            ],
+                            "path": [
+                                "admin",
+                                "simulate"
+                            ]
+                        },
+                        "description": "truncate_dump_after_lines=N cuts the dump stream mid-record after N lines (the aggregator must fail loudly)."
+                    }
+                },
+                {
+                    "name": "Admin state",
+                    "request": {
+                        "method": "GET",
+                        "url": {
+                            "raw": "{{s4_base}}/admin/state",
+                            "host": [
+                                "{{s4_base}}"
+                            ],
+                            "path": [
+                                "admin",
+                                "state"
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "Admin reset",
+                    "request": {
+                        "method": "POST",
+                        "url": {
+                            "raw": "{{s4_base}}/admin/reset",
+                            "host": [
+                                "{{s4_base}}"
+                            ],
+                            "path": [
+                                "admin",
+                                "reset"
+                            ]
+                        }
+                    }
+                }
+            ]
         }
-      ]
-    },
-    {
-      "name": "Supplier 3",
-      "item": [
-        {
-          "name": "Scroll hotels",
-          "request": {
-            "method": "GET",
-            "header": [{ "key": "Authorization", "value": "Bearer {{supplier3_token}}" }],
-            "url": {
-              "raw": "{{supplier3_base}}/api/hotels?limit=10",
-              "host": ["{{supplier3_base}}"],
-              "path": ["api", "hotels"],
-              "query": [
-                { "key": "limit", "value": "10", "description": "1..1000" },
-                { "key": "cursor", "value": "", "disabled": true }
-              ]
-            }
-          }
-        },
-        {
-          "name": "Book (async polling)",
-          "request": {
-            "method": "POST",
-            "header": [
-              { "key": "Authorization", "value": "Bearer {{supplier3_token}}" },
-              { "key": "Content-Type", "value": "application/json" },
-              { "key": "Idempotency-Key", "value": "{{$guid}}" }
-            ],
-            "url": {
-              "raw": "{{supplier3_base}}/api/booking",
-              "host": ["{{supplier3_base}}"],
-              "path": ["api", "booking"]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"hotel_id\": \"S3-H-00001\",\n  \"room_type\": \"Classic Room\",\n  \"nights\": 4,\n  \"guests\": [ { \"first_name\": \"Ada\", \"last_name\": \"Lovelace\", \"passport\": \"P123456\" } ]\n}",
-              "options": { "raw": { "language": "json" } }
-            }
-          }
-        },
-        {
-          "name": "Booking status (poll)",
-          "request": {
-            "method": "GET",
-            "header": [{ "key": "Authorization", "value": "Bearer {{supplier3_token}}" }],
-            "url": {
-              "raw": "{{supplier3_base}}/api/booking/:booking_ref/status",
-              "host": ["{{supplier3_base}}"],
-              "path": ["api", "booking", ":booking_ref", "status"],
-              "variable": [{ "key": "booking_ref", "value": "S3-BK-REPLACE_ME" }]
-            }
-          }
-        },
-        {
-          "name": "Cancel (async polling)",
-          "request": {
-            "method": "POST",
-            "header": [
-              { "key": "Authorization", "value": "Bearer {{supplier3_token}}" },
-              { "key": "Content-Type", "value": "application/json" },
-              { "key": "Idempotency-Key", "value": "{{$guid}}" }
-            ],
-            "url": {
-              "raw": "{{supplier3_base}}/api/cancellations",
-              "host": ["{{supplier3_base}}"],
-              "path": ["api", "cancellations"]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"booking_ref\": \"S3-BK-REPLACE_ME\",\n  \"reason\": \"client_requested\"\n}",
-              "options": { "raw": { "language": "json" } }
-            }
-          }
-        },
-        {
-          "name": "Admin: simulate failures",
-          "request": {
-            "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "url": {
-              "raw": "{{supplier3_base}}/admin/simulate",
-              "host": ["{{supplier3_base}}"],
-              "path": ["admin", "simulate"]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"mode\": \"up\",\n  \"latency_ms\": 0,\n  \"error_rate\": 0.0,\n  \"cancel_reject\": false,\n  \"booking_reject\": false,\n  \"confirm_after_seconds\": 5\n}",
-              "options": { "raw": { "language": "json" } }
-            }
-          }
-        },
-        {
-          "name": "Admin: state",
-          "request": {
-            "method": "GET",
-            "url": {
-              "raw": "{{supplier3_base}}/admin/state",
-              "host": ["{{supplier3_base}}"],
-              "path": ["admin", "state"]
-            }
-          }
-        },
-        {
-          "name": "Admin: reset",
-          "request": {
-            "method": "POST",
-            "url": {
-              "raw": "{{supplier3_base}}/admin/reset",
-              "host": ["{{supplier3_base}}"],
-              "path": ["admin", "reset"]
-            }
-          }
-        }
-      ]
-    }
-  ]
+    ]
 }
