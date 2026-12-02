@@ -5,7 +5,9 @@
 > the open question there.
 >
 > **Status: Phase A (A1–A7) is IMPLEMENTED and committed** (see the 2026-11-30
-> decision-log entry for deviations). Phase B remains the next workstream.
+> decision-log entry for deviations). Phase B remains the next workstream —
+> **rechecked against the codebase on 2026-12-02** (post Phase A, PHP 8.5,
+> `PullShape` refactor); the adjustments are folded into B1–B6 below.
 
 ## 0. Policy (decided)
 
@@ -159,6 +161,16 @@ required — that is an audit-trail feature, not ingestion.
 
 ## Phase B — Supplier 4 (normal hot + huge tiered) and blob storage
 
+> **Rechecked against the codebase on 2026-12-02.** The write-ahead /
+> content-addressed / inert-hot-path design holds: `attachCanonical`'s
+> `ON CONFLICT DO UPDATE SET` touches only `canonical_hotel_id, match_method,
+> linked_at`, so the writer can never clobber a tiered row's raw fields (the
+> B4 claim, verified in `DoctrineSupplierHotelLinkRepository`). Seven findings
+> are folded into B1–B6 below: S4 page byte-budgeting, the zstd extension, a
+> shared S3 client, the BlobStore port surface, the inline-threshold home,
+> nullable-`raw_payload` ripples, and infra/config registration — plus the
+> 2026-12-02 transport-divergence decision (S1 buffered / S4 streamed, B1).
+
 ### B1. `supplier4-sim` (new, hand-rolled like S1–S3)
 - Same skeleton (middleware, admin, idempotency); port **8085**; own
   `supplier4` database on `supplier-db`; fixtures: ~90% normal hotels (snapshot
@@ -166,51 +178,135 @@ required — that is an audit-trail feature, not ingestion.
   blobs in the payload). Delivery: **jsonl** (decided — parity with S1; the
   scroll path is already exercised by S3).
 - Contract: S4 **legitimately** allows large records (that is the point of S4)
-  but still has a hard `max_record_bytes` (e.g. 16 MiB) — above that it too is
-  rejected into quarantine (same Phase A path).
+  but still has a hard `max_record_bytes` (16 MiB) — above that it too is
+  rejected into quarantine (same Phase A path). `SupplierContract::for('s4')`
+  returns this limit (the per-supplier switch already anticipates S4).
+- **Page byte-budget (recheck finding 1).** S1's adapter pages by *records* —
+  1000 lines buffered via `getContent()`, decoded array + raw line string held
+  simultaneously — safe only at small record sizes: 1000 × 10 MiB ≈ 10 GiB per
+  page in RAM for S4-shaped records. The S4 adapter therefore pages by
+  **bytes** (e.g. stop at a ~64 MiB budget), and O1 (jsonl line streaming) is
+  **promoted from deferred to required for S4**: rich lines must stream
+  line-by-line, not via `getContent()`.
+- **Transport divergence (decided 2026-12-02).** The sims are deliberately
+  "different and not ideal" — the aggregator absorbs the divergence instead of
+  the sims converging. B1 changes S1's dump to **buffered**: the sim builds
+  the full page body server-side and sends `Content-Length` (the
+  `X-Next-Since` logic is unchanged — it already computes from the
+  materialized page). S4 keeps **chunked streaming** with no
+  `Content-Length`. The ingestion then faces two transport modes for the same
+  jsonl protocol:
+  - **S1 adapter buffers** (`getContent()`) — a *defensible, documented*
+    choice: the contract caps records small AND the sim buffers, so the page
+    is bounded and its size is known up front.
+  - **S4 adapter streams** line-by-line with a byte budget — the contract
+    allows 16 MiB records and the stream's size is unknown; a **truncated
+    stream must fail loudly** (a partial page must never look like a
+    successful pull — the jsonl counterpart of S2's libxml-error rule).
+  - `PullShape` stays `PerPage` for both: transport encoding (buffered vs
+    chunked) is an adapter-internal axis, not a port capability. The C4 gate,
+    the page transactions and the rate limiter are untouched.
+- Aggregator-side registration (recheck finding 7): `rate_limiter.yaml`
+  `s4_catalog` policy (per the S4 contract cadence in `suppliers.md`),
+  `SUPPLIER4_BASE_URL`/`SUPPLIER4_TOKEN` in compose + `.env` + `.env.test`,
+  `postgres/init` `supplier4` database, postman collection row. The adapter
+  itself is registration-only: `PullShape::PerPage` fits S4 with zero changes
+  and `SupplierCatalogSources` resolves it by tag.
 
 ### B2. Schema
-- Migration: `supplier_hotel_links.raw_payload` stays `jsonb` (nullable when
-  tiered), new `raw_payload_ref` `jsonb` nullable:
+- Migration: `supplier_hotel_links.raw_payload` becomes **nullable** `jsonb`;
+  new `raw_payload_ref` `jsonb` nullable:
   `{object_key: string, size_bytes: int, sha256: string, compressed: bool}`.
-- Invariant: exactly one of `raw_payload` / `raw_payload_ref` is non-null.
+- Invariant: exactly one of `raw_payload` / `raw_payload_ref` is non-null —
+  enforced in-DB with a CHECK
+  `(raw_payload IS NULL) <> (raw_payload_ref IS NULL)` (the plan previously
+  left the enforcement mechanism unstated).
+- **Ripples (recheck finding 6):** `SupplierHotelLinkState.rawPayload` becomes
+  `?array` and gains `rawPayloadRef: ?RawPayloadRef`; `findState` selects both
+  columns; `decodeJson(null)` returns `null` (today it returns `[]`);
+  `attachCanonical(array $rawPayload)` and `onboard()` tolerate a null payload
+  (the ON CONFLICT path never writes raw fields — verified).
 
 ### B3. Write path (write-ahead, idempotent, content-addressed)
-- `IngestSupplier::toSnapshot`: measure `strlen(json_encode(rawPayload))`.
+- `IngestSupplier::toSnapshot` grows a tier branch: measure the wire bytes
+  with the same preference as the C4 gate (`rawBody ?? json_encode(rawPayload)`).
   - ≤ 256 KiB → inline `raw_payload` (today's path);
   - > 256 KiB → `BlobStore::put(supplier-blobs, sha256(content), zstd(content))`
     **first** (content-addressed ⇒ idempotent), then the snapshot carries the
     ref; the page transaction commits the link row with the ref.
 - Crash semantics: blob written but row not committed ⇒ orphan blob → GC;
   row committed but blob PUT failed ⇒ the PUT is in the retry path before the
-  transaction, so the row can never reference a missing blob.
+  transaction, so the row can never reference a missing blob. The PUT is a
+  pre-transaction side effect exactly where quarantine already runs
+  (`filterPage`) — the existing structure absorbs it without new machinery.
 - Compression: zstd on the blob (jsonb/TOAST compresses poorly; we also keep
-  multi-MiB values out of Postgres WAL/backups entirely).
+  multi-MiB values out of Postgres WAL/backups entirely). **Recheck finding 2:
+  ext-zstd is NOT in the image today (only zlib)** — add
+  `install-php-extensions zstd` to the app Dockerfile, or explicitly downgrade
+  to gzip. Decision: keep zstd + add the extension.
+- **Recheck finding 3 — shared S3 client.** A2's "one HTTP client class, both
+  buckets" was never built: `MinioQuarantineStore` constructs its own
+  `SimpleS3Client` inline (path-style, lazy `ensureBucket`). Extract a small
+  shared factory into `Shared/Infrastructure` (endpoint/creds/path-style/one
+  `ensureBucket` helper) and use it from both stores instead of copy-pasting
+  the wiring into a `MinioBlobStore`.
+- **Recheck finding 4 — port surface.** Define `BlobStoreInterface` with
+  `put`/`get`/`list`/`delete` up front — B5's GC needs list+delete. The
+  current `QuarantineStoreInterface` only has `record()`; A2's promised
+  `markResolved()` was never implemented, so the B5 quarantine-reconciliation
+  job has no port to build on yet.
+- **Recheck finding 5 — threshold home.** The 256 KiB inline/blobs split is a
+  *storage* policy, not a supplier contract: give it an explicit home (a
+  `SnapshotTierPolicy` value object), separate from `SupplierContract` — s4's
+  16 MiB `max_record_bytes` is the *contract* limit, the tier split is a
+  storage decision.
 
 ### B4. Read path
 - Hot path never touches blobs: the writer builds canonical rows from the
   normalized event; `attachCanonical`'s INSERT value is inert for tiered rows
-  (the pull already owns the link row — ON CONFLICT wins, raw fields untouched).
+  (the pull already owns the link row — ON CONFLICT wins, raw fields
+  untouched). **Verified 2026-12-02**: the ON CONFLICT SET list is exactly
+  `canonical_hotel_id, match_method, linked_at`.
 - Audit/rediff/troubleshooting: lazy `BlobStore::get(object_key)` via a small
   `RawSnapshotReader` service; `SupplierHotelLinkState` grows
-  `rawPayloadRef: ?RawPayloadRef`.
+  `rawPayloadRef: ?RawPayloadRef` (see the B2 ripples).
 
 ### B5. GC + reconciliation
 - `ingestion:blob-gc` command: list bucket, delete objects whose sha256 is not
-  referenced by any link/ref row for > N days (orphans from crashed writes).
+  referenced by any link/ref row for > N days (orphans from crashed writes) —
+  built on `BlobStoreInterface::list`/`delete` (B3).
 - Quarantine reconciliation (from Phase A): job retries rejected records after
   supplier fixes; on success marks `raw_quarantine.resolved_at` and optionally
-  deletes the object.
+  deletes the object — needs the `markResolved`/read surface added to
+  `QuarantineStoreInterface` first (never implemented in Phase A).
 
 ### B6. Tests
-- Unit: threshold boundary, ref shape, sha256/zstd roundtrip.
+- Unit: threshold boundary, ref shape, sha256/zstd roundtrip, tier policy
+  (256 KiB boundary), byte-budgeted page composition.
 - Functional: S4 page with both record classes → inline row + ref row; GC
   removes an orphan but keeps a referenced blob; quarantine rejects a > max
-  record.
+  record; the CHECK invariant rejects a row with both raw columns null; a
+  **truncated S4 stream fails the pull loudly** (no partial page accepted)
+  while S1's buffered page ingests whole.
 
 ### B7. Docs + decision-log
-- `docs/suppliers.md`: S4 contract row.
-- Decision-log: tiered-storage design (content addressing, write-ahead, GC).
+- `docs/suppliers.md`: S4 contract row (16 MiB record limit, jsonl
+  `since`/`limit`, rate-limit cadence, port 8085) + the S1 dump transport
+  change (buffered response with `Content-Length` — the divergence the
+  ingestion absorbs).
+- Decision-log: tiered-storage design (content addressing, write-ahead, GC)
+  plus the recheck adjustments (zstd extension, shared S3 client,
+  byte-budgeted pages) and the transport-divergence decision.
+
+## Sequencing note (2026-12-02)
+
+Two documents claim a "next phase": this plan's Phase B (S4 + blobs) and
+`docs/build-plan.md`'s Phase 3 (Search + cache + SQL — named the next
+milestone in AGENTS.md). Nothing in B blocks search and vice versa; the order
+is a product call. Recommended: **Phase 3 (search) first** — it is the
+product-facing milestone — with B scheduled after; alternatively B first if
+the load-test story (huge payloads) must be production-shaped before search
+reads the canonical store at scale. Record the decision here when made.
 
 ---
 
@@ -220,7 +316,7 @@ required — that is an audit-trail feature, not ingestion.
 |---|---|
 | S1 (256 KiB marker stopgap) | **superseded** — removed in A4; replaced by contract + quarantine |
 | S2 (jsonl line guard) | **folded into Phase A** (A3/A4 — max line bytes is part of the contract) |
-| O1 (S1 jsonl line streaming) | **still deferred** — S1 pages are bounded already; S2's XML streaming is now scoped in A7 |
+| O1 (S1 jsonl line streaming) | **N/A by design** — B1 makes S1's dump buffered (`Content-Length`), so the adapter's `getContent()` becomes the explicit bounded choice; S4 line streaming is **required** (byte-budgeted pages, no `getContent()`, truncation fails loudly) |
 | L4 (DB role split) | unchanged, still an open trigger |
 | Event caps (`capDescription`/`capPhotos`) | **removed in A4** — same reject policy as raw payload ("including events?" → yes) |
 

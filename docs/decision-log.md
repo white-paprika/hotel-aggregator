@@ -33,6 +33,34 @@ cost math stays in exactly one place (`PullShape::requestsForNextPage`).
 websocket stream, …) becomes a new enum case + one line in `requestsForNextPage()`
 — the decorator and the pull loop stay untouched.
 
+## 2026-12-02 — S1 dump becomes buffered by design; S4 streams — ingestion absorbs the transport divergence
+
+**Decided.** In Phase B, supplier1-sim's jsonl dump changes from streaming
+(`Response::stream` + per-row echo) to **buffered**: the sim builds the full
+page body server-side and sends `Content-Length` (the `X-Next-Since` logic is
+unchanged — it already computes from the materialized page). S4 keeps
+**chunked streaming** with no `Content-Length`. The aggregator must absorb both
+transport modes for the same jsonl protocol: the S1 adapter buffers
+(`getContent()` — bounded because the contract caps records small and the body
+size is known up front), the S4 adapter streams line-by-line with a byte budget
+and treats a **truncated stream as a loud failure** (a partial page must never
+look like a successful pull).
+
+**Why.** The project's point is defeating supplier divergences, not converging
+the sims. Today the divergence is accidental (S1 streams, the adapter buffers
+anyway); making it deliberate turns it into a code-visible lesson: two
+strategies justified per contract, partial-response semantics, and memory
+budgeting with vs without a known size. Transport encoding stays
+adapter-internal — `PullShape` remains `PerPage` for both (it answers *how many
+requests a page costs*, not how the body is encoded), so the C4 gate, page
+transactions and the rate limiter are untouched.
+
+**What would change it.** A supplier that buffers but serves huge records would
+need the byte-budget discipline on the buffered path too; a supplier that
+streams but serves small records could buffer defensibly. The reusable rule is
+"buffer where bounded and known, stream otherwise" — the sims stay deliberately
+not ideal.
+
 ## 2026-12-01 — PHP 8.3 → 8.5: security window closed; spool retired
 
 **Decided.** All four Dockerfiles move to `dunglas/frankenphp:1-php8.5` (host PHP stays
