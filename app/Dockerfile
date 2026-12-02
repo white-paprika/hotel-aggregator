@@ -5,10 +5,12 @@ WORKDIR /app
 RUN install-php-extensions pdo_pgsql intl amqp pcntl zstd @composer
 RUN php -m | grep -q pcntl || (echo "pcntl is required for graceful shutdown" && exit 1)
 
-# Ingestion deliberately reads big pages (S4: up to ~64 MiB of media per page,
-# held as raw line + decoded array). The page is BOUNDED by the adapter's byte
-# budget; the default 128M limit is just too tight for 2x a bounded page.
-RUN echo "memory_limit=512M" > /usr/local/etc/php/conf.d/memory.ini
+# Ingestion deliberately reads big pages (S4: ~32 MiB sub-pages, held as raw
+# line + decoded array + JSON-parser/zstd transients — measured pull peak
+# ≈ 206 MiB). 128M OOMs; 256M holds the measured peak with ~25% headroom.
+# The page is BOUNDED by the adapter's byte budget — this limit is a
+# tripwire, not a budget.
+RUN echo "memory_limit=256M" > /usr/local/etc/php/conf.d/memory.ini
 
 COPY composer.json composer.lock ./
 RUN composer install --no-dev --no-interaction --prefer-dist --no-scripts

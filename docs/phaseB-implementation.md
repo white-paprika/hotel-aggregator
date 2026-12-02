@@ -61,7 +61,9 @@ Key design points:
 - `FixtureGenerator` batches by **bytes** (~32 MiB), not rows — a 2000-row
   batch of rich records would be ~20 GiB in one INSERT.
 - `memory_limit=512M` via a php.ini in the Dockerfile (the sim legitimately
-  materializes a 64 MiB page before streaming it).
+  materializes a 64 MiB page and its E2E tests buffer one — 128M OOMs). The
+  APP image uses **256M**: measured pull peak ≈ 206 MiB (sub-paged), 128M
+  OOMs, 256M ≈ 25% headroom.
 
 ### 2.2 `supplier1-sim` change (the divergence)
 
@@ -205,7 +207,7 @@ shape could persist.
 | 14 | **Functional: the CHECK rejected `attachCanonical` on the first tiered onboarding** | the proposed INSERT tuple had both raw columns null (see §4) | pass the link's `rawPayloadRef` through; INSERT carries the current tier shape |
 | 15 | Prod pull: `MinioQuarantineStore::__construct(): string given` | the compiled prod container cache predated the constructor change | `rm -rf var/cache/prod` + `cache:warmup` + restart |
 | 16 | Pull: `A pull for s4 is already running` forever | a killed `exec` (container restart mid-pull) left the 1h-TTL Symfony lock in Redis | deleted the key; noted the TTL-vs-cadence mismatch as a future scheduler concern |
-| 17 | Live pull: OOM at 128M inside `fgets` | a 64 MiB media page costs ~2× (raw line + decoded array) + JSON overhead | `memory_limit=512M` in the app image — bounded pages legitimately need the headroom; later reduced the *need* via sub-paging |
+| 17 | Live pull: OOM at 128M inside `fgets` | a 64 MiB media page costs ~2× (raw line + decoded array) + JSON overhead | `memory_limit=512M` in the app image — bounded pages legitimately need the headroom; after sub-paging, re-measured: peak ≈ 206 MiB, so the app limit was tightened to **256M** (128M still OOMs; 256M ≈ 25% headroom) |
 | 18 | Unit test flake: "PUT must precede the transaction" via `microtime` | sub-microsecond timing races | replaced with a deterministic shared event log (`['blob-put', 'tx-begin']`) |
 | 19 | Live pull stopped after one response, "Ingested 30", no cursor | the sim E2E suite had re-seeded the live `supplier4` DB down to 30 hotels → a genuinely short page; behavior was correct | re-seeded 200; the run then ingested 202 in 8.4s across all responses |
 | 20 | Sub-paging tests hit "No more response left" | a full response (header present) correctly makes the walk continue — tests supplied only one MockResponse | append the terminating short page to each test's response list |
@@ -226,8 +228,9 @@ shape could persist.
 4. **Write-ahead + content-addressed + GC** = crash safety (orphans over
    dangling refs); **inert hot path** = performance/availability.
 5. **zstd** (ext added) over gzip; level 3.
-6. **512M memory limits** (both images) — bounded, not runaway; the byte
-   guards are the real protection.
+6. **Memory limits**: app **256M**, S4 sim **512M** — measured pull peak
+   ≈ 206 MiB (bounded by the sub-page budget, not the catalog size); the
+   limits are tripwires, the byte guards are the budgets.
 7. **Sub-paging** (32 MiB raw-byte budget) — memory bound independent of the
    sim's page size; honest partial ingestion on truncation.
 

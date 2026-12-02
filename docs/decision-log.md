@@ -74,9 +74,10 @@ leaves those committed and the pull fails — the next run resumes after the
 last good cursor (honest partial ingestion, the S2 malformed-tail rule for
 jsonl).
 
-**Why.** The 512M memory limit absorbs the 2×64 MiB peak, but the peak was
+**Why.** The 512M memory limit absorbed the 2×64 MiB peak, but the peak was
 unnecessarily tied to the sim's page size. Sub-paging makes the aggregator's
-memory bound independent of the supplier (~2×32 MiB), halves the peak, and
+memory bound independent of the supplier (~2×32 MiB + transients; measured
+peak ≈ 206 MiB — the app limit is now 256M, the sim stays at 512M), and
 shrinks page transactions/rollbacks. Live: the full 200-hotel catalog now
 ingests in ONE pull run (~8s of 1-token-per-sub-page waits) instead of a dozen
 single-page runs.
@@ -109,8 +110,9 @@ image had zlib only) — done. (2) A shared `MinioClientFactory` now serves both
 buckets (A2's "one HTTP client" claim, finally true). (3) The S4 sim pages by
 bytes server-side (~64 MiB) because `X-Next-Since` must precede the body; the
 adapter's own budget is a safety guard, not a pagination tool. (4) `memory_limit`
-raised to 512M in both the sim and app images — bounded pages legitimately need
-~2× 64 MiB of headroom.
+set to 256M in the app and 512M in the S4 sim — the measured pull peak with
+sub-paging is ≈ 206 MiB (128M OOMs; the sim materializes a 64 MiB page and
+its tests buffer one).
 
 **Follow-ups (documented, not implemented):** S4 booking/offers/cancellation
 endpoints (needed before S4 joins the booking saga); the quarantine
