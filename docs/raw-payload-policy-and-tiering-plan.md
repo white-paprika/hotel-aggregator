@@ -118,14 +118,16 @@ consumed here — O1 now applies only to S1 jsonl line streaming.
 - **Chunked pages**: yield one `PullPage` per 1000 records (`nextCursor` always
   null; `persistCursor` already no-ops on null). Page transactions stay
   bounded (~12k params, far below 65535) and the page array peaks at 1000.
-- **New port capability — `CatalogSourceInterface::isSingleRequest(): bool`**
-  (default `false` in `AbstractPullAdapter`; S2 overrides `true`): S2's pages
+- **New port capability — `CatalogSourceInterface::pullShape(): PullShape`**
+  (default `PerPage` in `AbstractPullAdapter`; S2 overrides `PerPull`): S2's pages
   do **not** correspond to HTTP requests, so the rate-limiter decorator's
   one-token-per-page assumption would stall the pull (S2 cadence = 1 req per
-  10 min → one page per window). With the flag, the decorator reserves exactly
-  **one token per pull** for single-request sources; S1/S3 keep per-page
-  tokens. Documented on the port (a decorator must be able to distinguish
-  "page = request" from "page = slice of one request").
+  10 min → one page per window). The shape knows its own request pattern
+  (`requestsForNextPage()`: the first page always makes one request — that is
+  what gates every pull) and the decorator charges **one token per request**: S2
+  pays exactly **one token per pull**; S1/S3 pay per page. Documented on the
+  port (a decorator must be able to distinguish "page = request" from "page =
+  slice of one request").
 
 **Tests.** Adapter unit (MockResponse + `toStream()`), decorator unit
 (single-request case: N pages, exactly one token), functional via the real S2

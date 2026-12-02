@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Tests\Unit\IngestionFeature\Adapter;
 
+use App\IngestionFeature\API\Service\PullShape;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use App\IngestionFeature\Infrastructure\Adapter\Supplier2XmlAdapter;
 use PHPUnit\Framework\TestCase;
@@ -40,9 +41,9 @@ final class Supplier2XmlAdapterTest extends TestCase
         self::assertSame('RUB', $room['currency']);
     }
 
-    public function testIsSingleRequest(): void
+    public function testPullShapeIsPerPull(): void
     {
-        self::assertTrue($this->adapter('<hotels></hotels>')->isSingleRequest());
+        self::assertSame(PullShape::PerPull, $this->adapter('<hotels></hotels>')->pullShape());
     }
 
     public function testChunksTheDocumentIntoBoundedPages(): void

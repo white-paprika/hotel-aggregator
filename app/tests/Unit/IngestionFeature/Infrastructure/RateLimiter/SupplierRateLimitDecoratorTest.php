@@ -6,6 +6,7 @@ namespace App\Tests\Unit\IngestionFeature\Infrastructure\RateLimiter;
 
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\API\Service\PullPage;
+use App\IngestionFeature\API\Service\PullShape;
 use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
 use App\IngestionFeature\Infrastructure\RateLimiter\SupplierRateLimitDecorator;
 use PHPUnit\Framework\TestCase;
@@ -35,9 +36,9 @@ final class SupplierRateLimitDecoratorTest extends TestCase
         $source = new class implements CatalogSourceInterface {
             public ?string $receivedCursor = null;
 
-            public function isSingleRequest(): bool
+            public function pullShape(): PullShape
             {
-                return false;
+                return PullShape::PerPage;
             }
 
             public function pull(?string $cursor = null): \Generator
@@ -60,9 +61,9 @@ final class SupplierRateLimitDecoratorTest extends TestCase
         $source = new class implements CatalogSourceInterface {
             public bool $started = false;
 
-            public function isSingleRequest(): bool
+            public function pullShape(): PullShape
             {
-                return false;
+                return PullShape::PerPage;
             }
 
             public function pull(?string $cursor = null): \Generator
@@ -151,14 +152,14 @@ final class SupplierRateLimitDecoratorTest extends TestCase
         self::assertLessThanOrEqual(61.0, $wait);
     }
 
-    public function testSingleRequestSourceReservesOneTokenForAllPages(): void
+    public function testPerPullShapeChargesOnlyTheFirstPage(): void
     {
         $factory = $this->factory(interval: '60 seconds');
 
         $source = new class implements CatalogSourceInterface {
-            public function isSingleRequest(): bool
+            public function pullShape(): PullShape
             {
-                return true;
+                return PullShape::PerPull;
             }
 
             public function pull(?string $cursor = null): \Generator
@@ -178,7 +179,7 @@ final class SupplierRateLimitDecoratorTest extends TestCase
         $elapsed = microtime(true) - $startedAt;
 
         self::assertCount(3, $pages);
-        self::assertLessThan(5.0, $elapsed, 'single-request pages must not wait for tokens');
+        self::assertLessThan(5.0, $elapsed, 'PerPull slices must not wait for tokens');
 
         $wait = $factory->create()->reserve(1, 1000)->getWaitDuration();
         self::assertGreaterThanOrEqual(50.0, $wait);
@@ -195,9 +196,9 @@ final class SupplierRateLimitDecoratorTest extends TestCase
             {
             }
 
-            public function isSingleRequest(): bool
+            public function pullShape(): PullShape
             {
-                return false;
+                return PullShape::PerPage;
             }
 
             public function pull(?string $cursor = null): \Generator

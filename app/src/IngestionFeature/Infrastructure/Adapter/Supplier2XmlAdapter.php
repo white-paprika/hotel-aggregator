@@ -6,6 +6,7 @@ namespace App\IngestionFeature\Infrastructure\Adapter;
 
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\API\Service\PullPage;
+use App\IngestionFeature\API\Service\PullShape;
 use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use Psr\Log\LoggerInterface;
@@ -14,8 +15,8 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 /**
  * S2 adapter: full XML snapshot with prices in the room types — one streamed
- * HTTP request per pull (isSingleRequest), parsed record by record, yielded
- * in bounded pages of PAGE_SIZE.
+ * HTTP request per pull (PullShape::PerPull), parsed record by record,
+ * yielded in bounded pages of PAGE_SIZE.
  *
  * Streaming shape (memory-bounded, no DOM): request with 'buffer' => false →
  * toStream() → XMLReader::fromStream() pull-parses the response stream
@@ -39,9 +40,13 @@ final class Supplier2XmlAdapter extends AbstractPullAdapter implements CatalogSo
     ) {
     }
 
-    public function isSingleRequest(): bool
+    /**
+     * The dump is one streamed response: the whole catalog costs one request,
+     * charged to the first page; pages are client-side slices.
+     */
+    public function pullShape(): PullShape
     {
-        return true;
+        return PullShape::PerPull;
     }
 
     public function pull(?string $cursor = null): \Generator

@@ -27,11 +27,9 @@ interface CatalogSourceInterface
     public function pull(?string $cursor = null): \Generator;
 
     /**
-     * Whether one page corresponds to one HTTP request. S1/S3 fetch a new
-     * request per page (false); S2 serves the whole catalog in one streamed
-     * response and its pages are slices of that single request (true). The
-     * rate-limiter decorator uses this to decide the token granularity:
-     * per page vs one per pull.
+     * How this supplier's catalog pages map to HTTP requests. The rate-limiter
+     * decorator charges one token per request; the first page always makes at
+     * least one request, so every pull is gated regardless of the shape.
      */
-    public function isSingleRequest(): bool;
+    public function pullShape(): PullShape;
 }

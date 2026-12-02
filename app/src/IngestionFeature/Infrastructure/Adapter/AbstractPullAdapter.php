@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\IngestionFeature\Infrastructure\Adapter;
 
+use App\IngestionFeature\API\Service\PullShape;
 use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
 use Symfony\Contracts\HttpClient\ResponseInterface;
 
@@ -14,12 +15,12 @@ use Symfony\Contracts\HttpClient\ResponseInterface;
 abstract class AbstractPullAdapter
 {
     /**
-     * Default: each page is its own HTTP request (S1/S3). Single-request
-     * sources (S2) override.
+     * Default: each page is its own HTTP request (S1/S3). Single-response
+     * sources (S2) override with PerPull.
      */
-    public function isSingleRequest(): bool
+    public function pullShape(): PullShape
     {
-        return false;
+        return PullShape::PerPage;
     }
 
     protected function guardResponse(ResponseInterface $response, string $supplierCode, string $endpoint): void

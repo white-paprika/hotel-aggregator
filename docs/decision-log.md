@@ -3,6 +3,36 @@
 > Timestamped, dated decisions with rationale. Newest first. Each entry names: what was decided,
 > why, and **what would change it**. Consult this before reopening a settled question.
 
+## 2026-12-02 — `isSingleRequest()` → `PullShape` enum (readability refactor)
+
+**Decided.** `CatalogSourceInterface::isSingleRequest(): bool` is replaced by
+`pullShape(): PullShape` — the port now declares how a supplier's pages map to
+HTTP requests instead of answering with a bool or a cost code. `PullShape`
+(`PerPage` | `PerPull`) lives next to `PullPage` in `API/Service` and carries the
+one piece of knowledge the decorator needs — `requestsForNextPage(bool
+$isFirstPage): int`: the first page always makes one request (that is what gates
+every pull); a `PerPage` source makes one per page; a `PerPull` source reuses the
+first page's request for every later page. The decorator keeps a single policy
+line — "one token per HTTP request" — and its reserve logic was extracted into a
+private `reserveForNextPage()` returning a `ReserveOutcome` enum (`Granted` |
+`NotNeeded` | `Stop`) instead of a bare bool return-code: `NotNeeded` keeps the
+zero-cost page (S2 beyond the first) distinct from an actual grant; mid-pull
+throttling is a `Stop` + log, never an exception (it is expected operation, not a
+failure). Behavior is unchanged; only the naming and the loop shape changed.
+
+**Why.** The original decorator read `$reservePerPage = !$this->inner->isSingleRequest()`
+— a double negative — and the real policy ("first page always pays; later pages
+pay iff per-request") was split between the port flag and a `|| $pages === 0`
+patch. The first rename (`tokensPerPage(): int`) fixed the decorator but left the
+adapter site cryptic: `return 0` read as "pages are free" when the truth is "the
+one request was already charged to the first page". A shape enum lets the adapter
+say what the supplier *does* (`PullShape::PerPull` — self-documenting) while all
+cost math stays in exactly one place (`PullShape::requestsForNextPage`).
+
+**What would change it.** A third delivery mode (one request per N pages, a
+websocket stream, …) becomes a new enum case + one line in `requestsForNextPage()`
+— the decorator and the pull loop stay untouched.
+
 ## 2026-12-01 — PHP 8.3 → 8.5: security window closed; spool retired
 
 **Decided.** All four Dockerfiles move to `dunglas/frankenphp:1-php8.5` (host PHP stays
@@ -42,8 +72,10 @@ builds + FrankenPHP tag maturity); the sims and CI follow the same image bump.
   metric + `raw_rejected` log. The `_truncated` marker and `capDescription`/
   `capPhotos` are gone. `NormalizedHotel` gained `rawBody` (S1 line / S2 hotel
   element XML) — the size check and the quarantine body prefer the wire format.
-- **A7**: `CatalogSourceInterface::isSingleRequest()` (S2 true; decorator reserves
-  one token per pull for single-request sources). S2 parses streamed: `buffer =>
+- **A7**: `CatalogSourceInterface::pullShape()` (S2 returns `PullShape::PerPull`:
+  its pages are slices of one request charged to the first page; the decorator
+  charges one token per request, so every pull is gated). S2 parses streamed:
+  `buffer =>
   false` + `toStream()` spooled to a temp file, then `XMLReader` pull-parses it
   (`readOuterXml` per hotel, libxml error ⇒ pull fails loudly), pages chunked at
   1000 (binds stay far below the 65535-param ceiling).
@@ -58,8 +90,10 @@ spool is a local parse artifact.
 Postgres — quarantine object round-trip asserted); live pulls s1/s2/s3 green.
 
 **What would change it.** PHP 8.4 in the image → drop the spool, use
-`XMLReader::fromStream($response->toStream())`. A third delivery mode → upgrade
-`isSingleRequest()` to a request-shape enum.
+`XMLReader::fromStream($response->toStream())` (done 2026-12-01: image is 8.5, spool
+removed). A third delivery mode → the port now declares `PullShape` (renamed
+2026-12-02), so a new mode is a new enum case + one line in
+`PullShape::requestsForNextPage()`, not a new flag.
 
 ## 2026-11-30 — S2 dump: direct HTTP streaming, no minio staging; sim needs no changes
 
@@ -91,17 +125,19 @@ tests are coming and the result must be production-shaped. Plan §A7 now include
   truncated/malformed document fails the pull instead of silently yielding a partial parse.
 - **Chunked pages**: one `PullPage` per 1000 records — bounded page transactions, under the
   Postgres 65535-parameter ceiling (~8.2k hotels would exceed it today).
-- **New port capability `CatalogSourceInterface::isSingleRequest(): bool`** (default false,
-  S2 true): S2 pages are slices of one HTTP request, so the rate-limiter decorator's
-  one-token-per-page assumption would otherwise stall the pull at S2's 1-req/10-min cadence.
-  Single-request sources reserve exactly one token per pull; S1/S3 keep per-page tokens.
+- **New port capability `CatalogSourceInterface::pullShape(): PullShape`** (default
+  `PerPage`, S2 `PerPull`): S2 pages are slices of one HTTP request charged to the
+  first page, so the rate-limiter decorator's one-token-per-page assumption would
+  otherwise stall the pull at S2's 1-req/10-min cadence. Per-request sources pay
+  one token per page.
 
 **Why.** S2 is the only supplier whose pages don't map to HTTP requests; the decorator
 assumption "page ⇒ request" had to become an explicit, documented port capability.
 
 **What would change it.** A third delivery mode (e.g. a websocket/event-stream supplier)
-would revisit the capability name — maybe replace the bool with a small `RequestShape`
-enum. S1 jsonl line streaming remains deferred (bounded already).
+is a new `PullShape` case + one line in `requestsForNextPage()` (the port capability
+was renamed from the bool `isSingleRequest()` to the `PullShape` enum on 2026-12-02).
+S1 jsonl line streaming remains deferred (bounded already).
 
 ## 2026-11-30 — Policy: no silent truncation; contract + quarantine + S4 tiered storage
 

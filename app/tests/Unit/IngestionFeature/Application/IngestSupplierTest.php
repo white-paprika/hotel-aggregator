@@ -9,6 +9,7 @@ use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\API\Service\PullPage;
+use App\IngestionFeature\API\Service\PullShape;
 use App\IngestionFeature\Application\IngestSupplier;
 use App\IngestionFeature\Domain\ContractValidator;
 use App\IngestionFeature\Domain\NormalizedHotel;
@@ -40,9 +41,9 @@ final class IngestSupplierTest extends TestCase
         $counter = $this->counter();
 
         $source = new class implements CatalogSourceInterface {
-            public function isSingleRequest(): bool
+            public function pullShape(): PullShape
             {
-                return false;
+                return PullShape::PerPage;
             }
 
             public function pull(?string $cursor = null): \Generator
@@ -148,9 +149,9 @@ final class IngestSupplierTest extends TestCase
         };
 
         $source = new class implements CatalogSourceInterface {
-            public function isSingleRequest(): bool
+            public function pullShape(): PullShape
             {
-                return false;
+                return PullShape::PerPage;
             }
 
             public function pull(?string $cursor = null): \Generator
@@ -210,9 +211,9 @@ final class IngestSupplierTest extends TestCase
             {
             }
 
-            public function isSingleRequest(): bool
+            public function pullShape(): PullShape
             {
-                return false;
+                return PullShape::PerPage;
             }
 
             public function pull(?string $cursor = null): \Generator
