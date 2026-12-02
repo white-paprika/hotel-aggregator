@@ -45,6 +45,7 @@ The **next milestone** (per `docs/build-plan.md`) is **Phase 3 — Search + cach
     ├── phase2-review.md             # exhaustive walkthrough: flows, files, failures, transport (self-review/interview)
     ├── phase2-review-findings.md    # decision-log: plan v1 gaps vs service-design notes (applied) + app/ critique
     ├── decision-log.md              # timestamped decisions + triggers to reopen them (consult before revisiting)
+    ├── phaseB-implementation.md     # Phase B narrative: what/why + full troubleshooting log (dive-in record)
     ├── owner-plan.md                # the owner's own plan (from the Symfony docs) + validation vs the implementation
     ├── rabbitmq-and-db-split-plan.md # proposal: RabbitMQ transport + separate DBs (tradeoffs tabled, not implemented)
     └── runtime-and-infrastructure-guide.md  # everything outside src/: Docker/FrankenPHP/Caddy/Runtime/env/healthchecks (interview-prep)

@@ -378,6 +378,13 @@ endpoints are a documented follow-up.
   would be ~10 GiB). The full/short cursor logic is unchanged: a page stopped
   by the byte cap still sets `X-Next-Since` (the last included row's
   `updated_at`) because more rows follow.
+- **Aggregator-side sub-paging:** the adapter splits one streamed response
+  into sub-pages of its own raw-byte budget (~32 MiB) — holding a whole 64 MiB
+  page would cost ~2× in memory (raw line + decoded array per record). An
+  intermediate sub-page's cursor is its last row's `updated_at` (the value the
+  sim would emit); the final sub-page uses the response's `X-Next-Since`. The
+  pull sees more, smaller pages — the transaction-per-page machinery is
+  unchanged.
 - Query: `since` (optional ISO-8601, strict `updated_at > since`), `limit`
   (default 1000, max 10000). Order: `updated_at ASC, supplier_hotel_id ASC`.
 - **Failure injection — `truncate_dump_after_lines=N`:** the stream is cut off

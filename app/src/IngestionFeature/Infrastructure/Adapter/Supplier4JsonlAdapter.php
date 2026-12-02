@@ -18,15 +18,25 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
  * opposite of S1's buffered dump — and the adapter absorbs it:
  *
  * - reads the response line-by-line from the stream (buffer => false,
- *   toStream), never via getContent(): a whole page is up to ~64 MiB of media
- *   and buffering it would double the peak memory;
- * - enforces a byte-budget guard: a page that exceeds it is a supplier bug
- *   (or a misbehaving sim) and fails the pull LOUDLY instead of OOM-ing;
+ *   toStream), never via getContent();
+ * - SPLITS one streamed response into byte-bounded sub-pages
+ *   (SUBPAGE_BYTE_BUDGET of raw line bytes): the sim's page can carry ~64 MiB
+ *   of media, and holding a whole page would mean ~2x that in memory (raw
+ *   line string + decoded array per record). An intermediate sub-page's
+ *   cursor is the last row's `updated_at` (the same value the sim would
+ *   emit); the final sub-page uses the response's X-Next-Since (or null).
+ *   The pull loop below therefore sees more, smaller pages — the
+ *   transaction-per-page and cursor-overlap machinery upstream is unchanged;
+ * - enforces a per-LINE contract guard: one line above MAX_LINE_BYTES means
+ *   the supplier broke its own contract and fails the pull LOUDLY;
  * - detects a truncated stream (connection cut mid-line): an incomplete
- *   record must never look like a successful pull — the jsonl counterpart of
- *   S2's libxml-error rule. A cut exactly at a line boundary is
- *   indistinguishable from a complete page and is not detected (documented
- *   limitation — the sim cuts mid-record on purpose).
+ *   record must never look like a successful pull. Sub-pages BEFORE the cut
+ *   were already yielded and committed — honest partial ingestion, the jsonl
+ *   counterpart of S2's malformed-tail rule: the pull still fails, the next
+ *   run resumes after the last good cursor and re-fetches the tail. A cut
+ *   exactly at a line boundary is indistinguishable from a complete page and
+ *   is not detected (documented limitation — the sim cuts mid-record on
+ *   purpose).
  *
  * Pagination mirrors S1: `since`/`limit` keyset with the X-Next-Since header
  * and the -1s overlap (rows sharing the cutoff second are re-seen; the
@@ -39,16 +49,23 @@ final class Supplier4JsonlAdapter extends AbstractPullAdapter implements Catalog
     private const PAGE_LIMIT = 1000;
 
     /**
-     * Safety ceiling per fetched page. The sim byte-caps its pages at ~64 MiB
-     * of media, so a well-behaved page stays far below this; exceeding it
-     * means the supplier broke its own contract.
+     * One yielded sub-page holds at most this many raw line bytes. 32 MiB
+     * keeps the peak around ~2x the budget (raw line + decoded array per
+     * record) while pages stay large enough to amortize transactions.
      */
-    private const MAX_PAGE_BYTES = 128 * 1024 * 1024;
+    private const SUBPAGE_BYTE_BUDGET = 32 * 1024 * 1024;
+
+    /**
+     * Hard per-line guard: a single record above this is a supplier bug
+     * (the S4 contract caps records at 16 MiB).
+     */
+    private const MAX_LINE_BYTES = 128 * 1024 * 1024;
 
     public function __construct(
         private readonly HttpClientInterface $client,
         private readonly LoggerInterface $integrationLogger,
-        private readonly int $maxPageBytes = self::MAX_PAGE_BYTES,
+        private readonly int $subPageByteBudget = self::SUBPAGE_BYTE_BUDGET,
+        private readonly int $maxLineBytes = self::MAX_LINE_BYTES,
     ) {
     }
 
@@ -71,11 +88,9 @@ final class Supplier4JsonlAdapter extends AbstractPullAdapter implements Catalog
 
             $nextSince = $this->firstHeader($response, 'x-next-since');
 
-            $page = $this->readPage($response->toStream(false));
-
-            if ($page !== []) {
-                yield new PullPage($page, $nextSince);
-            }
+            // ONE HTTP response may carry several byte-bounded sub-pages —
+            // the cursor logic inside readSubPages keeps the keyset walk sound
+            yield from $this->readSubPages($response->toStream(false), $nextSince);
 
             if ($nextSince === null) {
                 break; // short page: done
@@ -96,25 +111,26 @@ final class Supplier4JsonlAdapter extends AbstractPullAdapter implements Catalog
     }
 
     /**
-     * Line-by-line read of one streamed page. Enforces the byte budget and
-     * fails loudly on a truncated stream.
+     * Line-by-line read of one streamed response, split into byte-bounded
+     * sub-pages. Intermediate sub-pages carry their last row's updated_at as
+     * the cursor; the final one carries the response's X-Next-Since (the same
+     * value — the header is the last row of the sim's full page) or null.
      *
      * @param resource $stream
      *
-     * @return list<NormalizedHotel>
+     * @return \Generator<PullPage>
      */
-    private function readPage($stream): array
+    private function readSubPages($stream, ?string $responseNextSince): \Generator
     {
-        $page = [];
+        $rows = [];
         $pageBytes = 0;
+        $lastUpdatedAt = null;
 
         while (($line = fgets($stream)) !== false) {
-            $pageBytes += strlen($line);
-
-            if ($pageBytes > $this->maxPageBytes) {
+            if (strlen($line) > $this->maxLineBytes) {
                 throw new SupplierPullFailedException(
                     self::SUPPLIER,
-                    sprintf('dump page exceeded the %d-byte budget; the supplier broke its own page contract', $this->maxPageBytes),
+                    sprintf('dump line exceeded the %d-byte contract guard; the supplier broke its own record contract', $this->maxLineBytes),
                 );
             }
 
@@ -135,6 +151,15 @@ final class Supplier4JsonlAdapter extends AbstractPullAdapter implements Catalog
                 continue;
             }
 
+            // flush the sub-page BEFORE adding a line that would exceed the
+            // budget — a single oversized (but legal) line still becomes a
+            // one-record sub-page of its own
+            if ($rows !== [] && $pageBytes + strlen($line) > $this->subPageByteBudget) {
+                yield new PullPage($rows, $lastUpdatedAt);
+                $rows = [];
+                $pageBytes = 0;
+            }
+
             try {
                 $data = self::asObject(json_decode($line, true), self::SUPPLIER, 'jsonl line');
             } catch (SupplierPullFailedException $e) {
@@ -146,16 +171,23 @@ final class Supplier4JsonlAdapter extends AbstractPullAdapter implements Catalog
             }
 
             try {
-                $page[] = $this->normalize($data, $line);
+                $hotel = $this->normalize($data, $line);
             } catch (\Throwable $e) {
                 $this->integrationLogger->warning('invalid hotel record skipped', [
                     'supplier_id' => self::SUPPLIER,
                     'reason' => $e->getMessage(),
                 ]);
+                continue;
             }
+
+            $rows[] = $hotel;
+            $pageBytes += strlen($line);
+            $lastUpdatedAt = $hotel->updatedAt->format('Y-m-d\TH:i:s\Z');
         }
 
-        return $page;
+        if ($rows !== []) {
+            yield new PullPage($rows, $responseNextSince);
+        }
     }
 
     /**

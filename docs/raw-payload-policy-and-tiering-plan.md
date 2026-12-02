@@ -180,13 +180,16 @@ required — that is an audit-trail feature, not ingestion.
   but still has a hard `max_record_bytes` (16 MiB) — above that it too is
   rejected into quarantine (same Phase A path). `SupplierContract::for('s4')`
   returns this limit (the per-supplier switch already anticipates S4).
-- **Page byte-budget (recheck finding 1).** S1's adapter pages by *records* —
-  1000 lines buffered via `getContent()`, decoded array + raw line string held
-  simultaneously — safe only at small record sizes: 1000 × 10 MiB ≈ 10 GiB per
-  page in RAM for S4-shaped records. The S4 adapter therefore pages by
-  **bytes** (e.g. stop at a ~64 MiB budget), and O1 (jsonl line streaming) is
-  **promoted from deferred to required for S4**: rich lines must stream
-  line-by-line, not via `getContent()`.
+- **Page byte-budget (recheck finding 1, implemented with sub-paging).** S1's
+  adapter pages by *records* — safe only at small record sizes: 1000 × 10 MiB
+  ≈ 10 GiB per page in RAM for S4-shaped records. The S4 adapter therefore
+  pages by **bytes**: the sim byte-caps a response at ~64 MiB of media, and
+  the adapter SPLITS one response into sub-pages of its own ~32 MiB raw-byte
+  budget (an intermediate sub-page's cursor is its last row's `updated_at`;
+  the final one uses `X-Next-Since`). Peak memory ≈ 2× the sub-page budget
+  (raw line + decoded array per record) instead of 2× the whole response.
+  O1 (jsonl line streaming) is therefore **satisfied for S4**: rich lines
+  stream line-by-line, never via `getContent()`.
 - **Transport divergence (decided 2026-12-02).** The sims are deliberately
   "different and not ideal" — the aggregator absorbs the divergence instead of
   the sims converging. B1 changes S1's dump to **buffered**: the sim builds

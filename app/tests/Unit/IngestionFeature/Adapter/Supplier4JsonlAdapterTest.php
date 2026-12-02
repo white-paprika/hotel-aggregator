@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Tests\Unit\IngestionFeature\Adapter;
 
+use App\IngestionFeature\API\Service\PullPage;
 use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
 use App\IngestionFeature\Infrastructure\Adapter\Supplier4JsonlAdapter;
 use PHPUnit\Framework\TestCase;
@@ -62,37 +63,117 @@ final class Supplier4JsonlAdapterTest extends TestCase
         self::assertSame('2026-01-01T00:09:59Z', $requests[1]['query']['since']);
     }
 
-    public function testTruncatedStreamFailsLoudly(): void
+    public function testSplitsOneResponseIntoByteBoundedSubPagesWithOneHttpRequest(): void
     {
-        $adapter = $this->adapter([
-            new MockResponse(
-                self::line('S4-H-000001', null) . '{"supplier_hotel_id":"S4-H-000002","name":"cut-o',
-                ['http_code' => 200, 'response_headers' => ['Content-Type' => 'application/x-ndjson']],
-            ),
-        ]);
-
-        $this->expectException(SupplierPullFailedException::class);
-        $this->expectExceptionMessage('truncated dump stream');
-
-        iterator_to_array($adapter->pull(), false);
-    }
-
-    public function testPageExceedingTheByteBudgetFailsLoudly(): void
-    {
-        // a tiny budget: two lines already exceed it
+        // budget ~2 lines: 4 rows must arrive as 2 sub-pages from ONE request;
+        // the walk then continues (header said "full") and ends on the short page
         $adapter = new Supplier4JsonlAdapter(
-            new MockHttpClient([
+            $this->client([
                 new MockResponse(
-                    self::line('S4-H-000001', null) . self::line('S4-H-000002', null),
+                    self::line('S4-H-000001', null, '2026-01-01T00:00:01Z')
+                    . self::line('S4-H-000002', null, '2026-01-01T00:00:02Z')
+                    . self::line('S4-H-000003', null, '2026-01-01T00:00:03Z')
+                    . self::line('S4-H-000004', null, '2026-01-01T00:00:04Z'),
+                    ['http_code' => 200, 'response_headers' => ['Content-Type' => 'application/x-ndjson', 'X-Next-Since' => '2026-01-01T00:00:04Z']],
+                ),
+                new MockResponse(
+                    self::line('S4-H-000005', null, '2026-01-01T00:00:05Z'),
                     ['http_code' => 200, 'response_headers' => ['Content-Type' => 'application/x-ndjson']],
                 ),
             ]),
             new NullLogger(),
+            self::lineBytes() * 2, // two lines per sub-page
+        );
+
+        $pages = iterator_to_array($adapter->pull(), false);
+
+        self::assertCount(3, $pages);
+        self::assertCount(2, $pages[0]->hotels);
+        self::assertCount(2, $pages[1]->hotels);
+
+        // an intermediate sub-page's cursor is its last row's updated_at...
+        self::assertSame('2026-01-01T00:00:02Z', $pages[0]->nextCursor);
+        // ...the final one uses the response header (== the last row)...
+        self::assertSame('2026-01-01T00:00:04Z', $pages[1]->nextCursor);
+        // ...and the short terminating page has none
+        self::assertNull($pages[2]->nextCursor);
+    }
+
+    public function testFinalSubPageUsesTheResponseHeaderCursor(): void
+    {
+        $adapter = new Supplier4JsonlAdapter(
+            $this->client([
+                new MockResponse(
+                    self::line('S4-H-000001', null, '2026-01-01T00:00:07Z'),
+                    ['http_code' => 200, 'response_headers' => ['Content-Type' => 'application/x-ndjson', 'X-Next-Since' => '2026-01-01T00:00:07Z']],
+                ),
+                new MockResponse(
+                    '',
+                    ['http_code' => 200, 'response_headers' => ['Content-Type' => 'application/x-ndjson']],
+                ),
+            ]),
+            new NullLogger(),
+        );
+
+        $pages = iterator_to_array($adapter->pull(), false);
+
+        self::assertCount(1, $pages);
+        self::assertSame('2026-01-01T00:00:07Z', $pages[0]->nextCursor);
+    }
+
+    public function testTruncationAfterSubPagesYieldsEarlierPagesThenFails(): void
+    {
+        // budget 1 line: the first complete line is yielded as a committed
+        // sub-page, THEN the cut line fails the pull loudly (a partial
+        // unflushed sub-page is never yielded — the next run re-fetches it)
+        $adapter = new Supplier4JsonlAdapter(
+            $this->client([
+                new MockResponse(
+                    self::line('S4-H-000001', null, '2026-01-01T00:00:05Z')
+                    . self::line('S4-H-000002', null, '2026-01-01T00:00:06Z')
+                    . '{"supplier_hotel_id":"S4-H-000003","name":"cut-o',
+                    ['http_code' => 200, 'response_headers' => ['Content-Type' => 'application/x-ndjson']],
+                ),
+            ]),
+            new NullLogger(),
+            self::lineBytes(),
+        );
+
+        $pages = [];
+        try {
+            foreach ($adapter->pull() as $page) {
+                $pages[] = $page;
+            }
+            self::fail('expected SupplierPullFailedException');
+        } catch (SupplierPullFailedException $e) {
+            self::assertStringContainsString('truncated dump stream', $e->getMessage());
+        }
+
+        // honest partial ingestion: the complete prefix was already yielded
+        self::assertCount(1, $pages);
+        self::assertInstanceOf(PullPage::class, $pages[0]);
+        self::assertCount(1, $pages[0]->hotels);
+        self::assertSame('S4-H-000001', $pages[0]->hotels[0]->supplierHotelId);
+        self::assertSame('2026-01-01T00:00:05Z', $pages[0]->nextCursor);
+    }
+
+    public function testOversizedLineFailsTheContractGuard(): void
+    {
+        // a tiny per-line guard: any record above it is a supplier contract break
+        $adapter = new Supplier4JsonlAdapter(
+            $this->client([
+                new MockResponse(
+                    self::line('S4-H-000001', null),
+                    ['http_code' => 200, 'response_headers' => ['Content-Type' => 'application/x-ndjson']],
+                ),
+            ]),
+            new NullLogger(),
+            1024 * 1024,
             100,
         );
 
         $this->expectException(SupplierPullFailedException::class);
-        $this->expectExceptionMessage('byte budget');
+        $this->expectExceptionMessage('contract guard');
 
         iterator_to_array($adapter->pull(), false);
     }
@@ -116,6 +197,14 @@ final class Supplier4JsonlAdapterTest extends TestCase
 
         self::assertCount(2, $pages, 'the second page is consumed, then the pull stops');
         self::assertCount(2, $requests);
+    }
+
+    /**
+     * @param list<MockResponse> $responses
+     */
+    private function client(array $responses): HttpClientInterface
+    {
+        return new MockHttpClient($responses);
     }
 
     /**
@@ -157,7 +246,7 @@ final class Supplier4JsonlAdapterTest extends TestCase
         return new Supplier4JsonlAdapter($recording, new NullLogger());
     }
 
-    private static function line(string $id, ?string $media): string
+    private static function line(string $id, ?string $media, string $updatedAt = '2026-01-01T00:10:03Z'): string
     {
         $payload = [
             'supplier_hotel_id' => $id,
@@ -172,12 +261,17 @@ final class Supplier4JsonlAdapterTest extends TestCase
             'amenities' => ['wifi'],
             'photos' => [],
             'rooms' => [],
-            'updated_at' => '2026-01-01T00:10:03Z',
+            'updated_at' => $updatedAt,
         ];
         if ($media !== null) {
             $payload['media'] = $media;
         }
 
         return json_encode($payload, JSON_THROW_ON_ERROR) . "\n";
+    }
+
+    private static function lineBytes(): int
+    {
+        return strlen(self::line('S4-H-000001', null));
     }
 }

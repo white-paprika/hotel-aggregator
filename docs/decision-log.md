@@ -61,6 +61,30 @@ streams but serves small records could buffer defensibly. The reusable rule is
 "buffer where bounded and known, stream otherwise" — the sims stay deliberately
 not ideal.
 
+## 2026-12-02 — S4 adapter sub-pages one streamed response by a raw-byte budget
+
+**Decided.** `Supplier4JsonlAdapter` no longer materializes a whole sim page
+(~64 MiB of media, costing ~2× in memory: raw line + decoded array per
+record). It splits one streamed response into sub-pages of its own ~32 MiB
+raw-byte budget: an intermediate sub-page's cursor is its last row's
+`updated_at` (the same value the sim emits), the final sub-page uses the
+response's `X-Next-Since`. A single line above 128 MiB still fails the pull
+loudly (supplier contract break); a truncated stream after some sub-pages
+leaves those committed and the pull fails — the next run resumes after the
+last good cursor (honest partial ingestion, the S2 malformed-tail rule for
+jsonl).
+
+**Why.** The 512M memory limit absorbs the 2×64 MiB peak, but the peak was
+unnecessarily tied to the sim's page size. Sub-paging makes the aggregator's
+memory bound independent of the supplier (~2×32 MiB), halves the peak, and
+shrinks page transactions/rollbacks. Live: the full 200-hotel catalog now
+ingests in ONE pull run (~8s of 1-token-per-sub-page waits) instead of a dozen
+single-page runs.
+
+**What would change it.** A supplier streaming enormous SINGLE records would
+push the per-line guard first; a much higher sub-page budget would trade
+memory for fewer transactions.
+
 ## 2026-12-02 — Phase B implemented: Supplier 4 + tiered blob storage
 
 **Shipped.** S4 sim (ingestion-only jsonl: chunked-streamed, byte-bounded pages,
