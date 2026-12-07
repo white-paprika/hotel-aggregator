@@ -117,7 +117,7 @@ final class IngestSupplier
 
     private function quarantine(NormalizedHotel $hotel, ContractViolation $violation): void
     {
-        $body = $hotel->rawBody ?? $this->encodePayload($hotel->rawPayload);
+        $body = $this->wireBody($hotel);
 
         $this->quarantineStore->record(new QuarantinedRecord(
             supplierCode: $hotel->supplierCode,
@@ -140,11 +140,14 @@ final class IngestSupplier
     }
 
     /**
-     * @param array<string, mixed> $rawPayload
+     * The record's body as the supplier sent it: the verbatim wire bytes when
+     * the adapter kept them (S1/S2/S4), otherwise the re-encoded snapshot.
+     * Every size decision (contract check, tier threshold, quarantine body)
+     * measures THIS, never a reconstruction.
      */
-    private function encodePayload(array $rawPayload): string
+    private function wireBody(NormalizedHotel $hotel): string
     {
-        return json_encode($rawPayload, JSON_THROW_ON_ERROR);
+        return $hotel->rawBody ?? json_encode($hotel->rawPayload, JSON_THROW_ON_ERROR);
     }
 
     /**
@@ -173,37 +176,52 @@ final class IngestSupplier
 
     private function toSnapshot(NormalizedHotel $hotel): SupplierHotelLinkSnapshot
     {
-        // wire bytes first (same preference as the C4 gate): the tier decision
-        // is about what the supplier actually sent, not our re-encoding
-        $body = $hotel->rawBody ?? $this->encodePayload($hotel->rawPayload);
+        $body = $this->wireBody($hotel);
 
         if (!$this->tierPolicy->isTiered(strlen($body))) {
-            return new SupplierHotelLinkSnapshot($hotel->supplierCode, $hotel->supplierHotelId, $hotel->rawPayload);
+            // small snapshot: keep the decoded payload inline in the link row
+            return new SupplierHotelLinkSnapshot(
+                $hotel->supplierCode,
+                $hotel->supplierHotelId,
+                rawPayload: $hotel->rawPayload,
+            );
         }
 
-        // WRITE-AHEAD: the blob is written BEFORE the page transaction, so a
-        // committed link row can never reference a missing blob. The opposite
-        // failure (blob written, row rolled back) is an orphan — GC's problem.
+        // big snapshot: store the blob FIRST (write-ahead — the page
+        // transaction may only ever reference a blob that already exists;
+        // the reverse failure is an orphan for the GC), then reference it
+        return new SupplierHotelLinkSnapshot(
+            $hotel->supplierCode,
+            $hotel->supplierHotelId,
+            rawPayload: null,
+            rawPayloadRef: $this->storeTieredBlob($hotel, $body),
+        );
+    }
+
+    /**
+     * Create + save the blob, and return the pointer the snapshot will
+     * carry. Content-addressed ({sha256-of-uncompressed}.zst) so re-pulls
+     * are idempotent: the same body overwrites the same object.
+     */
+    private function storeTieredBlob(NormalizedHotel $hotel, string $body): RawPayloadRef
+    {
+        $sizeBytes = strlen($body);
         $sha256 = hash('sha256', $body);
         $objectKey = $sha256 . '.zst';
-        $blob = $this->compressor->compress($body);
-        $this->blobStore->put($objectKey, $blob);
+
+        $this->blobStore->put($objectKey, $this->compressor->compress($body));
 
         $this->counter->increment('ingestion.tiered');
+
         $this->integrationLogger->info('Raw snapshot tiered into the blob store', [
             'supplier_id' => $hotel->supplierCode,
             'supplier_hotel_id' => $hotel->supplierHotelId,
             'outcome' => 'raw_tiered',
             'object_key' => $objectKey,
-            'size_bytes' => strlen($body),
+            'size_bytes' => $sizeBytes,
         ]);
 
-        return new SupplierHotelLinkSnapshot(
-            $hotel->supplierCode,
-            $hotel->supplierHotelId,
-            null,
-            new RawPayloadRef($objectKey, strlen($body), $sha256, true),
-        );
+        return new RawPayloadRef($objectKey, $sizeBytes, $sha256, true);
     }
 
     /**
