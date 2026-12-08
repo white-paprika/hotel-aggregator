@@ -41,42 +41,30 @@ found and fixed (metadata cache pinned to `array` in `when@test`, see decision-l
 
 ---
 
-### P0-2 — Adapter-level rejects bypass C4 entirely: skip-with-log, cursor advances, data lost
+### P0-2 — Adapter-level rejects bypass C4 entirely — **FIXED 2026-12-08 (unified rejection standard)**
 
-- S1: malformed jsonl line → `continue` after a warning
-  (`src/IngestionFeature/Infrastructure/Adapter/Supplier1JsonlAdapter.php:52-60`);
-  `normalize()` failure → `catch (\Throwable)` + warning + skip (62-70). The page cursor comes
-  from the supplier's `X-Next-Since` header (line 44), so the pull **advances past the skipped
-  record — it is never quarantined, never re-fetched, gone forever**. S3 is identical
-  (`next_cursor`, `Supplier3ScrollAdapter.php:66-103`). S2/S4 re-fetch next run (cursorless /
-  sub-page cursor) but a deterministically-bad record is skipped forever and still never
-  reaches quarantine.
-- This directly contradicts the pipeline's own policy: "a record we cannot preserve must stop
-  the pull, never vanish silently" (`IngestSupplier` docblock) and the C4 claim "nothing is
-  silently truncated". The distinction parse-failure vs contract-violation is invisible to
-  ops: both are warnings in a log.
-- **Worse:** `catch (\Throwable)` around `normalize()` turns *programmer errors* (a TypeError
-  from a future refactor) into "invalid hotel record skipped" — masking our own bugs as
-  supplier data problems. S3 additionally has a silent `continue` (no log) for non-array
-  hotels (line 69-71), inconsistent with its own catch block.
-- `supplier-adapters-review.md` S5 claimed "every skip is logged … no silent loss" — that
-  verdict predates Phase A quarantine and is false today.
+- (Was:) S1/S3 skipped malformed/invalid records with a log warning while the supplier cursor
+  advanced past them — the record was never quarantined and never re-fetched. S2/S4 re-fetched
+  but deterministically-bad records were skipped forever. `catch (\Throwable)` per record
+  masked our own bugs as supplier data problems.
 
-**Fix directions (see decision below).** In all cases, narrow the catches to
-`SupplierPullFailedException` (+ a new `InvalidRecordException` if needed) so real bugs
-propagate instead of being logged as bad data.
+**Applied (decision: one rejection path — "identify and preserve, or fail loud").**
 
-> **DECISION NEEDED — the rejection standard:**
-> - (a) **Quarantine raw unparseable lines** under a derived id (sha256 of the body) — full
->   traceability, consistent with C4; needs `supplier_hotel_id` to become nullable-or-derived
->   in `raw_quarantine`.
-> - (b) **Fail the page loudly** on an unparseable record (matches S4's per-line guard
->   philosophy: a broken record means the supplier broke its contract) — simplest, loudest,
->   but one bad byte stalls the whole supplier until fixed.
-> - (c) **Keep skip-and-log** but upgrade to `error`-level logs + a counter metric
->   (`ingestion.adapter.skipped`) + doc that this is a *known, monitored* loss path.
-> - Recommendation: (a) for parse failures with a recoverable identity, (b) for
->   structure-level corruption.
+- `PullPage` carries `rejected: list<RejectedRecord>`; adapters classify per-record failures
+  into it (never skip): malformed jsonl → `malformed_json`, non-object records →
+  `non_object_record`, missing fields → `missing_field`, unparseable timestamps →
+  `invalid_timestamp`, S2 XML elements → `malformed_record`. Oversized S1/S4 lines are
+  classified BEFORE decoding. Only `InvalidRecordException` is converted — other exceptions
+  still fail the pull.
+- `RecordReason` — one string-backed taxonomy shared by adapters and C4; `IngestSupplier`
+  quarantines `page->rejected` + C4 violations through ONE sink (same log line, counter,
+  reason-code dimension). Unparseable ids derive `unparseable:<sha256 16-hex>` (deterministic,
+  no schema change).
+- C4 extended with the canonical field invariants (stars 1-5, coordinate format, HH:MM times)
+  so those supplier bugs quarantine at the source instead of becoming terminal Stage-B
+  failures.
+- Page-level corruption (S2 malformed document, S3 page JSON, S4 truncation, HTTP/429, the
+  128 MiB memory tripwire) still fails the pull loudly — no record identity exists to preserve.
 
 ---
 
@@ -280,7 +268,7 @@ fold the resolution into the writer transaction.
 | # | Fix | Effort | Decision needed? |
 |---|---|---|---|
 | 1 | ~~P0-1 quarantine idempotent insert (+ functional retry test)~~ **DONE** | — | ~~yes~~ decided: widened key |
-| 2 | P0-2 rejection-path standard + narrow catches | M | yes — (a)/(b)/(c) |
+| 2 | ~~P0-2 rejection-path standard + narrow catches~~ **DONE** | — | ~~yes~~ decided: unified classification |
 | 3 | P1-1 PullShape model for S4 + trailing-token accuracy | S-M | yes — (a)/(b)/(c) |
 | 4 | P1-2 relay claim byte budget + startup invariant | S | no |
 | 5 | P1-3 outbox purge job | S | no (pick retention period) |
@@ -296,8 +284,10 @@ fold the resolution into the writer transaction.
 
 1. ~~**P0-1**: quarantine unique key — `sha256` only, or `(supplier_code, supplier_hotel_id, sha256)`?~~
    **Decided & implemented: widened key.**
-2. **P0-2**: rejection standard for adapter-level parse failures — (a) quarantine raw lines,
-   (b) fail the page loudly, (c) monitored skip? (Recommendation: (a) + (b) for structure-level.)
+2. ~~**P0-2**: rejection standard for adapter-level parse failures — (a) quarantine raw lines,
+   (b) fail the page loudly, (c) monitored skip?~~
+   **Decided & implemented: unified classification — per-record rejects quarantine, page-level
+   corruption fails loudly.**
 3. **P1-1**: how to charge S4 sub-pages against the rate limiter — third PullShape case,
    decorator-owned sub-paging, or documented over-charging?
 4. **P1-4**: acceptable total retry window before DLQ?

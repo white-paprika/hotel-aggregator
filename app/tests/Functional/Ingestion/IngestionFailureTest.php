@@ -9,7 +9,7 @@ use App\CatalogFeature\Application\MessageHandler\NormalizedHotelEventHandler;
 /**
  * A domain/data failure is terminal: recorded durably (with the machine-readable
  * kind), acked, never retried, and never in the Messenger `failed` queue. A
- * later successful write for the same hotel resolves the open failure (C1).
+ * later successful write for the same hotel resolves the open failure.
  */
 final class IngestionFailureTest extends IngestionFunctionalTestCase
 {

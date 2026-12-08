@@ -1,6 +1,6 @@
 framework:
     rate_limiter:
-        # Pull-side catalog cadence per supplier (contract numbers, §3.1).
+        # Pull-side catalog cadence per supplier (the rates each supplier contract allows).
         s1_catalog:
             policy: token_bucket
             limit: 1

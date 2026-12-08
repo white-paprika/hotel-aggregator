@@ -7,7 +7,7 @@ namespace App\Shared\Domain\Port;
 /**
  * One health probe, contributed by the feature that owns the dependency.
  * Registered as a tagged service (health.check); the system-level /health
- * endpoint aggregates them (docs/healthchecks.md).
+ * endpoint aggregates them.
  *
  * Contract: check() must NEVER throw — report a failure as
  * HealthCheckResult::down(name, detail) instead. Probes must be cheap and

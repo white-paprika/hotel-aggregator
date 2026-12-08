@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace App\IngestionFeature\Infrastructure\Adapter;
 
+use App\IngestionFeature\Domain\Exception\InvalidRecordException;
 use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\API\Service\PullPage;
 use App\IngestionFeature\Domain\NormalizedHotel;
+use App\IngestionFeature\Domain\RejectedRecord;
 use App\IngestionFeature\Infrastructure\Adapter\Support\JsonArraySlicer;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
@@ -20,6 +22,13 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
  * source texts (JsonArraySlicer — json_decode cannot give the original bytes
  * back), and each record is decoded FROM its slice: rawBody is the verbatim
  * wire text, rawPayload derives from it — never the other way around.
+ *
+ * Rejection standard: a record the adapter cannot normalize is classified
+ * into the page's `rejected` list (reason + verbatim slice) — never skipped.
+ * The cursor may safely advance past it: every record behind the frontier is
+ * either canonicalized or quarantined. Page-level corruption (the scroll
+ * body is not JSON, hotels missing, slices mismatched) has no record
+ * identity and still fails the pull loudly.
  */
 final class Supplier3ScrollAdapter extends AbstractPullAdapter implements CatalogSourceInterface
 {
@@ -64,28 +73,28 @@ final class Supplier3ScrollAdapter extends AbstractPullAdapter implements Catalo
             }
 
             $page = [];
+            $rejected = [];
             $hotels = array_values($body['hotels']);
             foreach ($hotels as $i => $hotel) {
-                if (!is_array($hotel)) {
-                    continue;
-                }
+                $slice = $slices[$i];
 
                 try {
-                    $data = self::asObject($hotel, self::SUPPLIER, 'scroll hotel record');
-                    $page[] = $this->normalize($data, $slices[$i]);
-                } catch (\Throwable $e) {
-                    $this->integrationLogger->warning('invalid hotel record skipped', [
-                        'supplier_id' => self::SUPPLIER,
-                        'reason' => $e->getMessage(),
-                    ]);
+                    $data = self::asRecordObject($hotel, 'scroll hotel record');
+                    $page[] = $this->normalize($data, $slice);
+                } catch (InvalidRecordException $e) {
+                    $id = null;
+                    if (is_array($hotel) && isset($hotel['supplier_hotel_id']) && is_string($hotel['supplier_hotel_id'])) {
+                        $id = $hotel['supplier_hotel_id'];
+                    }
+                    $rejected[] = new RejectedRecord(self::SUPPLIER, $id, $e->reason, $e->getMessage(), $slice);
                 }
             }
 
             $next = $body['next_cursor'] ?? null;
             $next = is_string($next) && $next !== '' ? $next : null;
 
-            if ($page !== []) {
-                yield new PullPage($page, $next);
+            if ($page !== [] || $rejected !== []) {
+                yield new PullPage($page, $next, $rejected);
             }
 
             if ($next === null) {
@@ -112,24 +121,24 @@ final class Supplier3ScrollAdapter extends AbstractPullAdapter implements Catalo
      */
     private function normalize(array $data, string $rawBody): NormalizedHotel
     {
-        $coordinates = $this->requireArray($data, 'coordinates', self::SUPPLIER);
+        $coordinates = $this->requireArray($data, 'coordinates');
 
         return new NormalizedHotel(
             supplierCode: self::SUPPLIER,
-            supplierHotelId: $this->requireString($data, 'supplier_hotel_id', self::SUPPLIER),
-            name: $this->requireString($data, 'name', self::SUPPLIER),
-            city: $this->requireString($data, 'city', self::SUPPLIER),
+            supplierHotelId: $this->requireString($data, 'supplier_hotel_id'),
+            name: $this->requireString($data, 'name'),
+            city: $this->requireString($data, 'city'),
             address: $this->optionalString($data, 'address'),
-            latitude: $this->requireString($coordinates, 'lat', self::SUPPLIER),
-            longitude: $this->requireString($coordinates, 'lng', self::SUPPLIER),
-            starRating: $this->requireInt($data, 'stars', self::SUPPLIER),
+            latitude: $this->requireString($coordinates, 'lat'),
+            longitude: $this->requireString($coordinates, 'lng'),
+            starRating: $this->requireInt($data, 'stars'),
             description: null,
             checkInTime: null,
             checkOutTime: null,
             photos: [],
             amenities: [],
-            rooms: $this->requireListOfObjects($data, 'rooms', self::SUPPLIER),
-            updatedAt: $this->parseUpdatedAt($this->requireString($data, 'updated_at', self::SUPPLIER), self::SUPPLIER),
+            rooms: $this->requireListOfObjects($data, 'rooms'),
+            updatedAt: $this->parseUpdatedAt($this->requireString($data, 'updated_at')),
             rawPayload: $data,
             rawBody: $rawBody,
         );

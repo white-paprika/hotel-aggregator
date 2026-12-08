@@ -11,8 +11,7 @@ use Psr\Container\ContainerInterface;
  * Narrow service locator: many catalog sources, one pull needs one of them,
  * and each scoped HTTP client is expensive to build. Adapters are tagged
  * `ingestion.catalog_source` with the supplier key; the locator builds only
- * the selected one (notes 01-step 7). Wired in services.yaml via
- * !tagged_locator.
+ * the selected one. Wired in services.yaml via !tagged_locator.
  */
 final class SupplierCatalogSources
 {

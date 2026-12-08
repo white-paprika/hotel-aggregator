@@ -6,9 +6,9 @@ namespace App\Tests\Unit\IngestionFeature\Adapter;
 
 use App\IngestionFeature\API\Service\PullShape;
 use App\IngestionFeature\Domain\NormalizedHotel;
+use App\IngestionFeature\Domain\RejectionReason;
 use App\IngestionFeature\Infrastructure\Adapter\Supplier2XmlAdapter;
 use PHPUnit\Framework\TestCase;
-use Psr\Log\NullLogger;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
@@ -71,6 +71,29 @@ final class Supplier2XmlAdapterTest extends TestCase
         iterator_to_array($adapter->pull(), false);
     }
 
+    public function testClassifiesAnIncompleteHotelElementIntoRejected(): void
+    {
+        $xml = '<?xml version="1.0" encoding="UTF-8"?><hotels generated_at="2026-01-01T00:00:00Z">'
+            . '<hotel id="S2-H-00001" stars="3" updated_at="2026-01-01T00:00:00Z">'
+            . '<name>Ibis Moscow</name><city>Moscow</city><coordinates lat="55.7" lng="37.6"/>'
+            . '<rooms><room><type>Standard Twin</type><capacity>2</capacity><rooms_count>5</rooms_count>'
+            . '<price_per_night currency="RUB">8500.00</price_per_night></room></rooms></hotel>'
+            . '<hotel id="S2-H-BROKEN" stars="3" updated_at="2026-01-01T00:00:00Z">'
+            . '<city>Moscow</city></hotel>' // no name, no coordinates, no rooms
+            . '</hotels>';
+
+        $pages = iterator_to_array($this->adapter($xml)->pull(), false);
+
+        self::assertCount(1, $pages);
+        self::assertCount(1, $pages[0]->hotels);
+        self::assertSame('S2-H-00001', $pages[0]->hotels[0]->supplierHotelId);
+
+        self::assertCount(1, $pages[0]->rejected);
+        self::assertSame(RejectionReason::MissingField, $pages[0]->rejected[0]->rejectionReason);
+        self::assertSame('S2-H-BROKEN', $pages[0]->rejected[0]->supplierHotelId);
+        self::assertStringContainsString('S2-H-BROKEN', $pages[0]->rejected[0]->rawBody, 'the verbatim element is preserved');
+    }
+
     private function adapter(string $xml): Supplier2XmlAdapter
     {
         $client = new MockHttpClient([
@@ -80,7 +103,7 @@ final class Supplier2XmlAdapterTest extends TestCase
             ),
         ]);
 
-        return new Supplier2XmlAdapter($client, new NullLogger());
+        return new Supplier2XmlAdapter($client);
     }
 
     private function document(int $hotels): string

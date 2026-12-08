@@ -17,10 +17,10 @@ use App\IngestionFeature\Domain\Repository\BlobStoreInterface;
 use Doctrine\DBAL\Exception\DriverException;
 
 /**
- * Phase B end-to-end: a tiered record writes its blob WRITE-AHEAD, the link
- * row carries the ref (never the body), the hot path stays inert, the slow
- * reader round-trips through minio with the integrity check, and GC sweeps
- * orphans while keeping referenced blobs.
+ * Tiered storage end-to-end: a tiered record writes its blob WRITE-AHEAD, the
+ * link row carries the ref (never the body), the hot path stays inert, the
+ * slow reader round-trips through minio with the integrity check, and GC
+ * sweeps orphans while keeping referenced blobs.
  */
 final class TieredStorageTest extends IngestionFunctionalTestCase
 {

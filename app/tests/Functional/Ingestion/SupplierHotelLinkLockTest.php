@@ -5,11 +5,12 @@ declare(strict_types=1);
 namespace App\Tests\Functional\Ingestion;
 
 /**
- * Proves the A1 fix: the writer reads the link row with FOR UPDATE, so two
- * concurrent writers of the same supplier hotel serialize on the row lock —
- * the second one sees the committed canonical_hotel_id and merges via LWW
- * instead of onboarding a duplicate golden record. Two raw connections
- * simulate the two workers; lock_timeout makes the block observable.
+ * Proves the concurrent-onboarding fix: the writer reads the link row with
+ * FOR UPDATE, so two concurrent writers of the same supplier hotel serialize
+ * on the row lock — the second one sees the committed canonical_hotel_id and
+ * merges via LWW instead of onboarding a duplicate golden record. Two raw
+ * connections simulate the two workers; lock_timeout makes the block
+ * observable.
  */
 final class SupplierHotelLinkLockTest extends IngestionFunctionalTestCase
 {

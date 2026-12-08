@@ -15,7 +15,7 @@ use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Lock\LockFactory;
 
 /**
- * Stage A trigger: pull one supplier's catalog and enqueue normalized events.
+ * Pull trigger: pull one supplier's catalog and enqueue normalized events.
  * One-shot by design; "every N minutes" is a scheduler around this command.
  */
 #[AsCommand(

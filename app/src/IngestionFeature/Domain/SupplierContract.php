@@ -7,7 +7,7 @@ namespace App\IngestionFeature\Domain;
 /**
  * Hard limits a supplier agrees to before integration. A violation is a
  * supplier bug: the record is rejected into quarantine (loudly), never
- * truncated, never partially kept. One contract per supplier — the C4
+ * truncated, never partially kept. One contract per supplier — the
  * normalization point VALIDATES against these instead of capping fields.
  */
 final class SupplierContract

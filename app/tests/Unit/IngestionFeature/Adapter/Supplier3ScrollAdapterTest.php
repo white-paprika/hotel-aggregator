@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Tests\Unit\IngestionFeature\Adapter;
 
 use App\IngestionFeature\Domain\NormalizedHotel;
+use App\IngestionFeature\Domain\RejectionReason;
 use App\IngestionFeature\Infrastructure\Adapter\Supplier3ScrollAdapter;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
@@ -62,6 +63,38 @@ JSON;
             . '      "rooms": [], "updated_at": "2026-01-01T00:00:02Z" }',
             $hotel->rawBody,
         );
+    }
+
+    public function testClassifiesAnUnparseableRecordWithItsSlice(): void
+    {
+        $page = <<<'JSON'
+{"hotels": [
+   {  "supplier_hotel_id" : "S3-H-00042", "name": "Spaced Hotel", "city": "Moscow",
+      "coordinates": {"lat": "55.7", "lng": "37.6"}, "stars": 4,
+      "rooms": [], "updated_at": "2026-01-01T00:00:02Z" },
+   "not-an-object",
+   {  "supplier_hotel_id" : "S3-H-00043", "city": "Moscow" }
+], "next_cursor": null}
+JSON;
+
+        $client = new MockHttpClient([
+            new MockResponse($page, ['http_code' => 200, 'response_headers' => ['Content-Type' => 'application/json']]),
+        ]);
+
+        $adapter = new Supplier3ScrollAdapter($client, new NullLogger());
+
+        $result = iterator_to_array($adapter->pull(), false)[0];
+
+        self::assertCount(1, $result->hotels);
+        self::assertSame('S3-H-00042', $result->hotels[0]->supplierHotelId);
+
+        self::assertCount(2, $result->rejected);
+        self::assertSame(RejectionReason::NonObjectRecord, $result->rejected[0]->rejectionReason);
+        self::assertSame('"not-an-object"', $result->rejected[0]->rawBody, 'the verbatim slice is preserved');
+        self::assertNull($result->rejected[0]->supplierHotelId);
+
+        self::assertSame(RejectionReason::MissingField, $result->rejected[1]->rejectionReason);
+        self::assertSame('S3-H-00043', $result->rejected[1]->supplierHotelId, 'the id is extracted from the partial record');
     }
 
     public function testFollowsNextCursorUntilNull(): void

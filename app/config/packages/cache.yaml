@@ -16,7 +16,7 @@ framework:
 
         pools:
             # Shared rate-limiter state (per-supplier token buckets) lives in
-            # Redis, not in a single process (notes 03-step 5).
+            # Redis, not in a single process.
             cache.rate_limiter:
                 adapter: cache.adapter.redis
                 provider: '%env(REDIS_URL)%'

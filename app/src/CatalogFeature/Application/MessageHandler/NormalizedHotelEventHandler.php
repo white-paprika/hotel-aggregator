@@ -17,7 +17,7 @@ use Psr\Log\LoggerInterface;
 use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 
 /**
- * Stage B entry point. The writer returns an outcome value: terminal outcomes
+ * Consumption entry point. The writer returns an outcome value: terminal outcomes
  * are persisted here (gate + failure record as one atomic pair); everything
  * else is a success or duplicate. Infrastructural failures throw and are
  * retried by the transport — the writer never returns them as values.

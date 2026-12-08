@@ -19,7 +19,7 @@ use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use Psr\Log\LoggerInterface;
 
 /**
- * Single writer of canonical data (Stage B). Two contracts:
+ * Single writer of canonical data (the consume side). Two contracts:
  *
  *  - The golden record is built and validated before the first write, so a
  *    terminal data problem leaves nothing half-written by construction.

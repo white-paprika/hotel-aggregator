@@ -38,7 +38,7 @@ final class CanonicalHotelFactory
         \DateTimeImmutable $updatedAt,
     ): CanonicalHotel {
         try {
-            // Schema-bound guards (A2): the canonical_hotels columns are the only
+            // Schema-bound guards: the canonical_hotels columns are the only
             // length validators unless the factory is — an overlong value must be
             // a terminal data failure, never a 'value too long' DB error that
             // retries forever.

@@ -6,6 +6,7 @@ namespace App\Tests\Unit\IngestionFeature\Domain;
 
 use App\IngestionFeature\Domain\ContractValidator;
 use App\IngestionFeature\Domain\NormalizedHotel;
+use App\IngestionFeature\Domain\RejectionReason;
 use App\IngestionFeature\Domain\SupplierContract;
 use PHPUnit\Framework\TestCase;
 
@@ -30,7 +31,7 @@ final class ContractValidatorTest extends TestCase
         $violation = $this->validator->violation(SupplierContract::for('s1'), $hotel);
 
         self::assertNotNull($violation);
-        self::assertSame('record_too_large', $violation->reasonCode);
+        self::assertSame(RejectionReason::RecordTooLarge, $violation->rejectionReason);
     }
 
     public function testRecordSizeFallsBackToTheEncodedSnapshot(): void
@@ -40,7 +41,7 @@ final class ContractValidatorTest extends TestCase
         $violation = $this->validator->violation(SupplierContract::for('s1'), $hotel);
 
         self::assertNotNull($violation);
-        self::assertSame('record_too_large', $violation->reasonCode);
+        self::assertSame(RejectionReason::RecordTooLarge, $violation->rejectionReason);
     }
 
     public function testDescriptionAtTheBoundaryPasses(): void
@@ -63,7 +64,7 @@ final class ContractValidatorTest extends TestCase
         );
 
         self::assertNotNull($violation);
-        self::assertSame('too_many_photos', $violation->reasonCode);
+        self::assertSame(RejectionReason::TooManyPhotos, $violation->rejectionReason);
     }
 
     public function testPhotoUrlLengthViolation(): void
@@ -74,7 +75,7 @@ final class ContractValidatorTest extends TestCase
         );
 
         self::assertNotNull($violation);
-        self::assertSame('photo_url_too_long', $violation->reasonCode);
+        self::assertSame(RejectionReason::PhotoUrlTooLong, $violation->rejectionReason);
     }
 
     public function testRoomCountViolation(): void
@@ -84,7 +85,7 @@ final class ContractValidatorTest extends TestCase
         $violation = $this->validator->violation(SupplierContract::for('s1'), $this->hotel(rooms: $rooms));
 
         self::assertNotNull($violation);
-        self::assertSame('too_many_rooms', $violation->reasonCode);
+        self::assertSame(RejectionReason::TooManyRooms, $violation->rejectionReason);
     }
 
     /**

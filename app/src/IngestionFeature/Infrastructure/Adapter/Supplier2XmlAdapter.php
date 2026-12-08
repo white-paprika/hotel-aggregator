@@ -7,9 +7,11 @@ namespace App\IngestionFeature\Infrastructure\Adapter;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\API\Service\PullPage;
 use App\IngestionFeature\API\Service\PullShape;
+use App\IngestionFeature\Domain\Exception\InvalidRecordException;
 use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
 use App\IngestionFeature\Domain\NormalizedHotel;
-use Psr\Log\LoggerInterface;
+use App\IngestionFeature\Domain\RejectionReason;
+use App\IngestionFeature\Domain\RejectedRecord;
 use Symfony\Component\HttpClient\Response\StreamableInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
@@ -22,6 +24,11 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
  * toStream() → XMLReader::fromStream() pull-parses the response stream
  * directly, one <hotel> subtree at a time via readOuterXml(). PHP 8.5 —
  * no spool, no staging.
+ *
+ * Rejection standard: a hotel element the adapter cannot normalize is
+ * classified into the page's `rejected` list (verbatim element XML + reason)
+ * — never skipped. Document-level corruption (malformed/truncated XML) has
+ * no record identity and still fails the pull loudly.
  *
  * Failure semantics: a malformed/truncated document ends the parse with a
  * libxml error → the pull throws. Pages yielded BEFORE the malformed tail
@@ -36,7 +43,6 @@ final class Supplier2XmlAdapter extends AbstractPullAdapter implements CatalogSo
 
     public function __construct(
         private readonly HttpClientInterface $client,
-        private readonly LoggerInterface $integrationLogger,
     ) {
     }
 
@@ -67,6 +73,7 @@ final class Supplier2XmlAdapter extends AbstractPullAdapter implements CatalogSo
 
         try {
             $page = [];
+            $rejected = [];
             while ($reader->read()) {
                 if ($reader->nodeType !== \XMLReader::ELEMENT || $reader->name !== 'hotel') {
                     continue;
@@ -76,21 +83,34 @@ final class Supplier2XmlAdapter extends AbstractPullAdapter implements CatalogSo
                 $node = simplexml_load_string($element);
 
                 if ($node === false) {
-                    continue; // readOuterXml yields well-formed subtrees; defensive only
+                    // readOuterXml yields well-formed subtrees; defensive only
+                    $rejected[] = new RejectedRecord(
+                        supplierCode: self::SUPPLIER,
+                        supplierHotelId: null,
+                        rejectionReason: RejectionReason::MalformedRecord,
+                        message: 'hotel element is not well-formed XML',
+                        rawBody: $element,
+                    );
+                    continue;
                 }
+
+                $data = $this->hotelToArray($node);
 
                 try {
-                    $page[] = $this->normalize($this->hotelToArray($node), $element);
-                } catch (\Throwable $e) {
-                    $this->integrationLogger->warning('invalid hotel record skipped', [
-                        'supplier_id' => self::SUPPLIER,
-                        'reason' => $e->getMessage(),
-                    ]);
+                    $hotel = $this->normalize($data, $element);
+                } catch (InvalidRecordException $e) {
+                    $id = $data['supplier_hotel_id'] ?? null;
+                    $id = is_string($id) && $id !== '' ? $id : null;
+                    $rejected[] = new RejectedRecord(self::SUPPLIER, $id, $e->reason, $e->getMessage(), $element);
+                    continue;
                 }
 
+                $page[] = $hotel;
+
                 if (count($page) >= self::PAGE_SIZE) {
-                    yield new PullPage($page, null);
+                    yield new PullPage($page, null, $rejected);
                     $page = [];
+                    $rejected = [];
                 }
             }
 
@@ -100,8 +120,8 @@ final class Supplier2XmlAdapter extends AbstractPullAdapter implements CatalogSo
                 throw new SupplierPullFailedException(self::SUPPLIER, 'malformed XML document');
             }
 
-            if ($page !== []) {
-                yield new PullPage($page, null);
+            if ($page !== [] || $rejected !== []) {
+                yield new PullPage($page, null, $rejected);
             }
         } finally {
             $reader->close();
@@ -151,24 +171,24 @@ final class Supplier2XmlAdapter extends AbstractPullAdapter implements CatalogSo
      */
     private function normalize(array $data, string $rawBody): NormalizedHotel
     {
-        $coordinates = $this->requireArray($data, 'coordinates', self::SUPPLIER);
+        $coordinates = $this->requireArray($data, 'coordinates');
 
         return new NormalizedHotel(
             supplierCode: self::SUPPLIER,
-            supplierHotelId: $this->requireString($data, 'supplier_hotel_id', self::SUPPLIER),
-            name: $this->requireString($data, 'name', self::SUPPLIER),
-            city: $this->requireString($data, 'city', self::SUPPLIER),
+            supplierHotelId: $this->requireString($data, 'supplier_hotel_id'),
+            name: $this->requireString($data, 'name'),
+            city: $this->requireString($data, 'city'),
             address: $this->optionalString($data, 'address'),
-            latitude: $this->requireString($coordinates, 'lat', self::SUPPLIER),
-            longitude: $this->requireString($coordinates, 'lng', self::SUPPLIER),
-            starRating: $this->requireInt($data, 'stars', self::SUPPLIER),
+            latitude: $this->requireString($coordinates, 'lat'),
+            longitude: $this->requireString($coordinates, 'lng'),
+            starRating: $this->requireInt($data, 'stars'),
             description: null,
             checkInTime: null,
             checkOutTime: null,
             photos: [],
             amenities: [],
-            rooms: $this->requireListOfObjects($data, 'rooms', self::SUPPLIER),
-            updatedAt: $this->parseUpdatedAt($this->requireString($data, 'updated_at', self::SUPPLIER), self::SUPPLIER),
+            rooms: $this->requireListOfObjects($data, 'rooms'),
+            updatedAt: $this->parseUpdatedAt($this->requireString($data, 'updated_at')),
             rawPayload: $data,
             rawBody: $rawBody,
         );

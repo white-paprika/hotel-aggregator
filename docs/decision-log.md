@@ -3,6 +3,36 @@
 > Timestamped, dated decisions with rationale. Newest first. Each entry names: what was decided,
 > why, and **what would change it**. Consult this before reopening a settled question.
 
+## 2026-12-08 — One rejection standard: adapters classify, they never skip (P0-2)
+
+**Decided.** The three rejection paths collapsed into one rule: **a record the adapter cannot
+normalize is CLASSIFIED into the page's `rejected` list (reason + verbatim body) and quarantined
+by the pull — never skipped, never lost.** Page/transport-level corruption (no record identity)
+still fails the pull loudly. `catch (\Throwable)` per record is gone: only the typed
+`InvalidRecordException` converts into a `RejectedRecord`; a TypeError still crashes the pull.
+
+Mechanics: `PullPage` carries `rejected: list<RejectedRecord>` alongside `hotels`;
+`RecordReason` is the single string-backed taxonomy (`malformed_json`, `malformed_record`,
+`non_object_record`, `missing_field`, `invalid_timestamp`, `invalid_star_rating`,
+`invalid_coordinates`, `invalid_time`, plus the C4 codes) used by BOTH the adapters and
+`ContractValidator`; `IngestSupplier` quarantines `page->rejected` and C4 violations through one
+sink with one log line/counter. Unparseable ids derive a deterministic placeholder
+(`unparseable:<sha256 16-hex>`) so the widened quarantine key (P0-1) holds without a schema
+change. Oversized lines are classified BEFORE `json_decode` (S1/S4) — quarantine needs only the
+raw bytes. C4 also gained the canonical field invariants (stars 1-5, coordinate pattern, HH:MM
+times) so those supplier bugs quarantine at the source instead of surfacing as terminal Stage B
+failures. The S4 hard line guard (128 MiB) stays a loud tripwire.
+
+**Why.** The skip-and-log path let S1/S3 cursors advance past rejected records — permanent,
+unquarantined loss, contradicting the "nothing vanishes silently" policy. Classification makes
+"every record behind the frontier is either canonicalized or quarantined" structurally true,
+gives ops one reconciliation surface, and stops `catch (\Throwable)` from masking our own bugs
+as supplier data problems.
+
+**What would change it.** A supplier whose malformed-record volume makes per-record quarantine
+economically untenable (millions of junk rows) — then a pre-quarantine sampling/bulk-rollup
+policy would precede this sink, not replace it.
+
 ## 2026-12-08 — Quarantine unique key widened to (supplier_code, supplier_hotel_id, sha256); record() is idempotent
 
 **Decided.** `raw_quarantine`'s unique key changed from `sha256` to

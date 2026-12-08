@@ -166,7 +166,6 @@ services:
         class: App\IngestionFeature\Infrastructure\Adapter\Supplier2XmlAdapter
         arguments:
             $client: '@s2.client'
-            $integrationLogger: '@monolog.logger.integration'
 
     ingestion.source.s3:
         class: App\IngestionFeature\Infrastructure\Adapter\Supplier3ScrollAdapter

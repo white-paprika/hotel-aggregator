@@ -11,11 +11,14 @@ use App\IngestionFeature\API\Service\PullPage;
 use App\IngestionFeature\API\Service\PullShape;
 use App\IngestionFeature\Application\IngestSupplier;
 use App\IngestionFeature\Domain\NormalizedHotel;
+use App\IngestionFeature\Domain\RejectionReason;
+use App\IngestionFeature\Domain\RejectedRecord;
+use App\IngestionFeature\Domain\Repository\SupplierPullCursorStoreInterface;
 
 /**
- * End-to-end over the outbox: pull (Stage A) writes the link snapshot + the
+ * End-to-end over the outbox: the pull writes the link snapshot + the
  * outbox row atomically; the relay would publish it to RabbitMQ; here we
- * decode the outbox payload and run the handler (Stage B) directly.
+ * decode the outbox payload and run the handler directly.
  */
 final class IngestSupplierTest extends IngestionFunctionalTestCase
 {
@@ -56,7 +59,7 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
         /** @var IngestSupplier $ingest */
         $ingest = static::getContainer()->get(IngestSupplier::class);
 
-        // Stage A
+        // Pull.
         self::assertSame(1, $ingest->ingest('s1', $source));
 
         // Link snapshot + outbox row committed atomically by the pull.
@@ -70,7 +73,7 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
         self::assertIsString($raw);
         self::assertStringContainsString('Hotel Seven', $raw);
 
-        // Stage B: decode the outbox payload exactly as the relay's consumer would receive it.
+        // Handle: decode the outbox payload exactly as the relay's consumer would receive it.
         $payload = $this->entityManager->getConnection()->executeQuery(
             'SELECT payload, message_type FROM outbox_messages ORDER BY created_at ASC LIMIT 1',
         )->fetchAssociative();
@@ -156,6 +159,80 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
         self::assertSame(['s1', 's2'], array_column($rows, 'supplier_code'));
         self::assertStringContainsString('s1/', (string) $rows[0]['object_key']);
         self::assertStringContainsString('s2/', (string) $rows[1]['object_key']);
+    }
+
+    public function testAdapterLevelRejectIsQuarantinedWithADerivedIdAndTheCursorAdvances(): void
+    {
+        $source = new class implements CatalogSourceInterface {
+            public function pullShape(): PullShape
+            {
+                return PullShape::PerPage;
+            }
+
+            public function pull(?string $cursor = null): \Generator
+            {
+                yield new PullPage(
+                    hotels: [
+                        new NormalizedHotel(
+                            supplierCode: 's1',
+                            supplierHotelId: 'S1-H-000009',
+                            name: 'Hotel Nine',
+                            city: 'Moscow',
+                            address: null,
+                            latitude: '55.7',
+                            longitude: '37.6',
+                            starRating: 4,
+                            description: null,
+                            checkInTime: null,
+                            checkOutTime: null,
+                            photos: [],
+                            amenities: [],
+                            rooms: [],
+                            updatedAt: new \DateTimeImmutable('2026-01-01T00:10:09Z'),
+                            rawPayload: ['supplier_hotel_id' => 'S1-H-000009', 'name' => 'Hotel Nine'],
+                            rawBody: '{"supplier_hotel_id":"S1-H-000009","name":"Hotel Nine"}',
+                        ),
+                    ],
+                    nextCursor: 'frontier-1',
+                    rejected: [
+                        new RejectedRecord('s1', null, RejectionReason::MalformedJson, 'not JSON', 'garbage-line'),
+                    ],
+                );
+            }
+        };
+
+        /** @var IngestSupplier $ingest */
+        $ingest = static::getContainer()->get(IngestSupplier::class);
+
+        self::assertSame(1, $ingest->ingest('s1', $source));
+
+        // the reject is quarantined with a deterministic derived identity
+        $row = $this->entityManager->getConnection()->executeQuery(
+            "SELECT supplier_hotel_id, reason_code, object_key FROM raw_quarantine WHERE supplier_code = 's1'",
+        )->fetchAssociative();
+        self::assertNotFalse($row);
+        self::assertSame('unparseable:' . substr(hash('sha256', 'garbage-line'), 0, 16), $row['supplier_hotel_id']);
+        self::assertSame('malformed_json', $row['reason_code']);
+        self::assertStringContainsString('s1/', (string) $row['object_key']);
+
+        // the verbatim body is preserved in minio
+        $client = new \AsyncAws\SimpleS3\SimpleS3Client([
+            'endpoint' => 'http://minio:9000',
+            'accessKeyId' => 'minioadmin',
+            'accessKeySecret' => 'minioadmin',
+            'region' => 'us-east-1',
+            'pathStyleEndpoint' => 'true',
+        ]);
+        $body = (string) $client->download('ingestion-quarantine', (string) $row['object_key']);
+        self::assertSame('garbage-line', $body);
+
+        // the valid record still flows, and the frontier advanced past the reject
+        self::assertSame(1, $this->countRows('supplier_hotel_links'));
+        self::assertSame(1, $this->countRows('outbox_messages'));
+
+        /** @var SupplierPullCursorStoreInterface $cursorStore */
+        $cursorStore = static::getContainer()->get(SupplierPullCursorStoreInterface::class);
+        self::assertSame('frontier-1', $cursorStore->get('s1'));
     }
 
     private function violatingSource(string $supplierCode): CatalogSourceInterface

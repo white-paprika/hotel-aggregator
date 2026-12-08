@@ -8,8 +8,7 @@ use AsyncAws\SimpleS3\SimpleS3Client;
 
 /**
  * One S3 client configuration shared by every minio-backed store (quarantine
- * today, tiered blobs in Phase B) — the A2 plan called for "one HTTP client
- * class, both buckets". MinIO resolves buckets path-style
+ * and tiered blobs). MinIO resolves buckets path-style
  * (http://host/bucket/key); the AWS default is virtual-host style
  * (bucket.host) — wrong here, so path-style is forced once, in one place.
  */

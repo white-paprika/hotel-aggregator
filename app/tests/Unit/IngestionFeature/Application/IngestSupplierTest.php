@@ -16,6 +16,8 @@ use App\IngestionFeature\Application\IngestSupplier;
 use App\IngestionFeature\Domain\ContractValidator;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use App\IngestionFeature\Domain\QuarantinedRecord;
+use App\IngestionFeature\Domain\RejectionReason;
+use App\IngestionFeature\Domain\RejectedRecord;
 use App\IngestionFeature\Domain\Repository\BlobObject;
 use App\IngestionFeature\Domain\Repository\BlobStoreInterface;
 use App\IngestionFeature\Domain\Repository\CompressorInterface;
@@ -30,12 +32,12 @@ use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
 
 /**
- * C4: the pull is the contract enforcement point — a record violating the
+ * The pull is the contract enforcement point — a record violating the
  * supplier contract is rejected WHOLE into quarantine (nothing silently
- * truncated). Phase A+B: the pull batches — one transaction per PAGE, with
- * multi-row upsertRawMany/appendMany, and the supplier cursor is persisted
- * AFTER the page is durably written. Phase B: records over the inline
- * threshold are tiered WRITE-AHEAD (blob PUT before the page transaction).
+ * truncated). The pull batches — one transaction per PAGE, with multi-row
+ * upsertRawMany/appendMany, and the supplier cursor is persisted AFTER the
+ * page is durably written. Records over the inline threshold are tiered
+ * WRITE-AHEAD (blob PUT before the page transaction).
  */
 final class IngestSupplierTest extends TestCase
 {
@@ -104,7 +106,7 @@ final class IngestSupplierTest extends TestCase
         self::assertSame(1, $ingest->ingest('s1', $source));
 
         self::assertCount(1, $quarantine->records);
-        self::assertSame('description_too_long', $quarantine->records[0]->reasonCode);
+        self::assertSame(RejectionReason::DescriptionTooLong, $quarantine->records[0]->rejectionReason);
         self::assertSame('S1-H-000009', $quarantine->records[0]->supplierHotelId);
         self::assertSame(1, $counter->counts['ingestion.quarantined'] ?? 0);
 
@@ -113,6 +115,72 @@ final class IngestSupplierTest extends TestCase
         self::assertInstanceOf(NormalizedHotelEvent::class, $event);
         self::assertSame('Compliant', $event->name);
         self::assertNull($event->description);
+    }
+
+    public function testAdapterLevelRejectsFlowThroughTheSameQuarantineSink(): void
+    {
+        $quarantine = $this->quarantine();
+        $counter = $this->counter();
+        $links = new class implements SupplierHotelLinkRepositoryInterface {
+            public function find(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
+            {
+                return null;
+            }
+
+            public function findForUpdate(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState
+            {
+                return null;
+            }
+
+            public function upsertRaw(string $supplierCode, string $supplierHotelId, ?array $rawPayload, ?RawPayloadRef $rawPayloadRef = null): void
+            {
+            }
+
+            public function upsertRawMany(array $rows): void
+            {
+            }
+
+            public function linkToCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId): void
+            {
+            }
+        };
+
+        $source = new class implements CatalogSourceInterface {
+            public function pullShape(): PullShape
+            {
+                return PullShape::PerPage;
+            }
+
+            public function pull(?string $cursor = null): \Generator
+            {
+                yield new PullPage(
+                    hotels: [],
+                    nextCursor: 'cursor-advances',
+                    rejected: [
+                        new RejectedRecord('s1', null, RejectionReason::MalformedJson, 'not JSON', 'garbage-line'),
+                        new RejectedRecord('s1', 'S1-H-000043', RejectionReason::MissingField, 'missing name', '{"supplier_hotel_id":"S1-H-000043"}'),
+                    ],
+                );
+            }
+        };
+
+        $ingest = $this->ingest($this->unitOfWork(), $links, $this->outbox(), $this->cursorStore(), $quarantine, $counter);
+
+        self::assertSame(0, $ingest->ingest('s1', $source));
+
+        self::assertCount(2, $quarantine->records, 'rejects are data — both are quarantined');
+
+        $first = $quarantine->records[0];
+        self::assertSame(RejectionReason::MalformedJson, $first->rejectionReason);
+        self::assertSame('unparseable:' . substr(hash('sha256', 'garbage-line'), 0, 16), $first->supplierHotelId);
+        self::assertSame('garbage-line', $first->body);
+        self::assertSame(hash('sha256', 'garbage-line'), $first->sha256);
+
+        $second = $quarantine->records[1];
+        self::assertSame(RejectionReason::MissingField, $second->rejectionReason);
+        self::assertSame('S1-H-000043', $second->supplierHotelId, 'a parseable id is kept, not derived');
+
+        self::assertSame(2, $counter->counts['ingestion.quarantined'] ?? 0);
     }
 
     public function testBatchesOneTransactionPerPage(): void

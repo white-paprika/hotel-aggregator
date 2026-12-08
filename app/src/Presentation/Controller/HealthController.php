@@ -13,9 +13,9 @@ use Symfony\Component\Routing\Attribute\Route;
 
 /**
  * System-level health surface: aggregates the role-filtered probes the
- * features contribute (docs/healthchecks.md). The HTTP status code is the
- * machine contract (200 = healthy, 503 = a critical check failed); the body
- * is for humans and dashboards.
+ * features contribute. The HTTP status code is the machine contract
+ * (200 = healthy, 503 = a critical check failed); the body is for humans
+ * and dashboards.
  */
 #[Route('/health', name: 'health', methods: ['GET'])]
 final class HealthController extends AbstractController

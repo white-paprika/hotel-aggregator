@@ -25,7 +25,7 @@ interface SupplierHotelLinkRepositoryInterface
     public function findForUpdate(string $supplierCode, string $supplierHotelId): ?SupplierHotelLinkState;
 
     /**
-     * Stage A (pull): upsert the raw snapshot, never touching the FK/match columns.
+     * Pull side: upsert the raw snapshot, never touching the FK/match columns.
      * Exactly one of $rawPayload / $rawPayloadRef is non-null.
      *
      * @param array<string, mixed>|null $rawPayload
@@ -41,7 +41,7 @@ interface SupplierHotelLinkRepositoryInterface
     public function upsertRawMany(array $rows): void;
 
     /**
-     * Stage B (writer): attach a canonical hotel to the link row created by
+     * Writer side: attach a canonical hotel to the link row created by
      * the pull (auto-onboard). UPDATE-only — the raw snapshot columns are
      * never proposed by the writer, so the tier CHECK holds by construction.
      * The caller must hold the row lock (findForUpdate) so a concurrent

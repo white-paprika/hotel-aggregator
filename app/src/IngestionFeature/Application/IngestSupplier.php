@@ -10,9 +10,10 @@ use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkSnapshot;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\Domain\ContractValidator;
-use App\IngestionFeature\Domain\ContractViolation;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use App\IngestionFeature\Domain\QuarantinedRecord;
+use App\IngestionFeature\Domain\RejectionReason;
+use App\IngestionFeature\Domain\RejectedRecord;
 use App\IngestionFeature\Domain\Repository\BlobStoreInterface;
 use App\IngestionFeature\Domain\Repository\CompressorInterface;
 use App\IngestionFeature\Domain\Repository\OutboxRepositoryInterface;
@@ -26,18 +27,17 @@ use Psr\Log\LoggerInterface;
 use Symfony\Component\Uid\Uuid;
 
 /**
- * Stage A use case: per PAGE of pulled hotels, in ONE transaction — upsert
+ * Pull-side use case: per PAGE of pulled hotels, in ONE transaction — upsert
  * the raw snapshots into the provenance bridge (multi-row) and append the
  * normalized events to the transactional outbox (multi-row). The relay
  * publishes the outbox to RabbitMQ (at-least-once; the consumer's inbox
  * dedupes). A failed page transaction rolls the whole page back and the
  * next pull re-fetches it from the supplier cursor — idempotent by design.
  *
- * This is the contract enforcement point (C4): a record violating the
- * supplier contract is REJECTED WHOLE — written to quarantine before the
- * page transaction, so no link row, outbox event or canonical record ever
- * exists for it. Nothing is silently truncated (policy: no silent
- * truncation).
+ * This is the contract enforcement point: a record violating the supplier
+ * contract is REJECTED WHOLE — written to quarantine before the page
+ * transaction, so no link row, outbox event or canonical record ever exists
+ * for it. Nothing is silently truncated (no silent truncation).
  */
 final class IngestSupplier
 {
@@ -65,6 +65,11 @@ final class IngestSupplier
         $contract = SupplierContract::for($supplierCode);
 
         foreach ($source->pull($cursor) as $page) {
+            // Adapter-level rejects (unparseable records) and contract
+            // violations share ONE sink: every uningestible record with an
+            // identity is quarantined with a reason — nothing is ever skipped.
+            $this->quarantineRejected($page->rejected);
+
             $accepted = $this->filterPage($contract, $page->hotels);
 
             $events = array_map($this->toEvent(...), $accepted);
@@ -87,7 +92,7 @@ final class IngestSupplier
     }
 
     /**
-     * Contract gate (C4): rejects violating records WHOLE into quarantine.
+     * Contract gate: rejects violating records WHOLE into quarantine.
      * The quarantine write happens here, BEFORE the page transaction — a
      * rejected record leaves no half-written rows behind. A quarantine
      * failure propagates: a record we cannot preserve must stop the pull
@@ -109,20 +114,53 @@ final class IngestSupplier
                 continue;
             }
 
-            $this->quarantine($hotel, $violation);
+            $this->quarantine(
+                supplierCode: $hotel->supplierCode,
+                supplierHotelId: $hotel->supplierHotelId,
+                reason: $violation->rejectionReason,
+                message: $violation->message,
+                body: $hotel->rawBody,
+            );
         }
 
         return $accepted;
     }
 
-    private function quarantine(NormalizedHotel $hotel, ContractViolation $violation): void
+    /**
+     * The adapter-level rejects flow through the SAME sink as contract violations.
+     * The hotel id is a best effort (the record failed to parse — the id
+     * itself may be unparseable); an unknown id derives a deterministic
+     * placeholder from the body hash so the row stays unique, stable and
+     * traceable to its minio object.
+     *
+     * @param list<RejectedRecord> $rejected
+     */
+    private function quarantineRejected(array $rejected): void
     {
-        $body = $hotel->rawBody;
+        foreach ($rejected as $record) {
+            $this->quarantine(
+                supplierCode: $record->supplierCode,
+                supplierHotelId: $record->supplierHotelId,
+                reason: $record->rejectionReason,
+                message: $record->message,
+                body: $record->rawBody,
+            );
+        }
+    }
+
+    private function quarantine(
+        string $supplierCode,
+        ?string $supplierHotelId,
+        RejectionReason $reason,
+        string $message,
+        string $body,
+    ): void {
+        $supplierHotelId ??= 'unparseable:' . substr(hash('sha256', $body), 0, 16);
 
         $this->quarantineStore->record(new QuarantinedRecord(
-            supplierCode: $hotel->supplierCode,
-            supplierHotelId: $hotel->supplierHotelId,
-            reasonCode: $violation->reasonCode,
+            supplierCode: $supplierCode,
+            supplierHotelId: $supplierHotelId,
+            rejectionReason: $reason,
             body: $body,
             sizeBytes: strlen($body),
             sha256: hash('sha256', $body),
@@ -130,12 +168,12 @@ final class IngestSupplier
 
         $this->counter->increment('ingestion.quarantined');
 
-        $this->integrationLogger->warning('Supplier record rejected into quarantine (contract violation)', [
-            'supplier_id' => $hotel->supplierCode,
-            'supplier_hotel_id' => $hotel->supplierHotelId,
+        $this->integrationLogger->warning('Supplier record rejected into quarantine', [
+            'supplier_id' => $supplierCode,
+            'supplier_hotel_id' => $supplierHotelId,
             'outcome' => 'raw_rejected',
-            'reason_code' => $violation->reasonCode,
-            'reason' => $violation->message,
+            'reason_code' => $reason->value,
+            'reason' => $message,
         ]);
     }
 
@@ -214,7 +252,7 @@ final class IngestSupplier
     }
 
     /**
-     * The C4 normalization point: the contract already validated the fields,
+     * The normalization point: the contract already validated the fields,
      * so the event carries them verbatim — no truncation anywhere.
      */
     private function toEvent(NormalizedHotel $hotel): NormalizedHotelEvent

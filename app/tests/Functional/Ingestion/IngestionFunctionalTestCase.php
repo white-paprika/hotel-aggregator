@@ -143,7 +143,7 @@ SQL);
 
     /**
      * The pull always writes the link row (raw snapshot) before the event is
-     * consumed; the writer treats a missing link as terminal (D2), so tests
+     * consumed; the writer treats a missing link as terminal, so tests
      * that exercise the write path seed one first.
      */
     protected function seedLink(string $supplierHotelId, string $supplierCode = 's1'): void

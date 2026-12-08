@@ -6,8 +6,10 @@ namespace App\IngestionFeature\Infrastructure\Adapter;
 
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\API\Service\PullPage;
-use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
+use App\IngestionFeature\Domain\Exception\InvalidRecordException;
 use App\IngestionFeature\Domain\NormalizedHotel;
+use App\IngestionFeature\Domain\RejectedRecord;
+use App\IngestionFeature\Domain\SupplierContract;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
@@ -16,6 +18,13 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
  * The cursor is a single-column keyset — the `−1s` overlap re-fetches the
  * shared-cutoff second (deduped downstream); a non-advancing cursor is the
  * guard against `mutate_dump`'s same-second flood.
+ *
+ * Rejection standard: a record the adapter cannot normalize is NOT skipped —
+ * it is classified into the page's `rejected` list (reason + verbatim body)
+ * and the pull quarantines it. The cursor may safely advance past it: every
+ * record behind the frontier is either canonicalized or quarantined.
+ * Oversized lines are classified BEFORE decoding (no decode inflation); only
+ * InvalidRecordException is converted — a TypeError still fails the pull.
  */
 final class Supplier1JsonlAdapter extends AbstractPullAdapter implements CatalogSourceInterface
 {
@@ -31,6 +40,7 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements Catalog
     public function pull(?string $cursor = null): \Generator
     {
         $since = $cursor;
+        $contract = SupplierContract::for(self::SUPPLIER);
 
         while (true) {
             $query = ['limit' => self::PAGE_LIMIT];
@@ -44,33 +54,35 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements Catalog
             $nextSince = $this->firstHeader($response, 'x-next-since');
 
             $page = [];
+            $rejected = [];
             foreach (explode("\n", $response->getContent()) as $line) {
                 if (trim($line) === '') {
                     continue;
                 }
 
+                $tooLarge = self::rejectIfTooLarge(self::SUPPLIER, $line, $contract);
+                if ($tooLarge !== null) {
+                    $rejected[] = $tooLarge;
+                    continue;
+                }
+
                 try {
-                    $data = self::asObject(json_decode($line, true), self::SUPPLIER, 'jsonl line');
-                } catch (SupplierPullFailedException $e) {
-                    $this->integrationLogger->warning('malformed jsonl line skipped', [
-                        'supplier_id' => self::SUPPLIER,
-                        'reason' => $e->getMessage(),
-                    ]);
+                    $data = self::jsonRecord($line, 'jsonl line');
+                } catch (InvalidRecordException $e) {
+                    $rejected[] = new RejectedRecord(self::SUPPLIER, null, $e->reason, $e->getMessage(), $line);
                     continue;
                 }
 
                 try {
                     $page[] = $this->normalize($data, $line);
-                } catch (\Throwable $e) {
-                    $this->integrationLogger->warning('invalid hotel record skipped', [
-                        'supplier_id' => self::SUPPLIER,
-                        'reason' => $e->getMessage(),
-                    ]);
+                } catch (InvalidRecordException $e) {
+                    $id = is_string($data['supplier_hotel_id'] ?? null) ? $data['supplier_hotel_id'] : null;
+                    $rejected[] = new RejectedRecord(self::SUPPLIER, $id, $e->reason, $e->getMessage(), $line);
                 }
             }
 
-            if ($page !== []) {
-                yield new PullPage($page, $nextSince);
+            if ($page !== [] || $rejected !== []) {
+                yield new PullPage($page, $nextSince, $rejected);
             }
 
             if ($nextSince === null) {
@@ -84,7 +96,7 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements Catalog
                     'supplier_id' => self::SUPPLIER,
                     'since' => $since,
                 ]);
-                break; // mutate_dump guard (§3.4): reconcile the tail via point-lookup
+                break; // non-advancing-cursor guard (sim mutate_dump): reconcile the tail via point-lookup
             }
 
             $since = $overlap;
@@ -113,24 +125,24 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements Catalog
      */
     private function normalize(array $data, string $rawBody): NormalizedHotel
     {
-        $coordinates = $this->requireArray($data, 'coordinates', self::SUPPLIER);
+        $coordinates = $this->requireArray($data, 'coordinates');
 
         return new NormalizedHotel(
             supplierCode: self::SUPPLIER,
-            supplierHotelId: $this->requireString($data, 'supplier_hotel_id', self::SUPPLIER),
-            name: $this->requireString($data, 'name', self::SUPPLIER),
-            city: $this->requireString($data, 'city', self::SUPPLIER),
+            supplierHotelId: $this->requireString($data, 'supplier_hotel_id'),
+            name: $this->requireString($data, 'name'),
+            city: $this->requireString($data, 'city'),
             address: $this->optionalString($data, 'address'),
-            latitude: $this->requireString($coordinates, 'lat', self::SUPPLIER),
-            longitude: $this->requireString($coordinates, 'lng', self::SUPPLIER),
-            starRating: $this->requireInt($data, 'stars', self::SUPPLIER),
+            latitude: $this->requireString($coordinates, 'lat'),
+            longitude: $this->requireString($coordinates, 'lng'),
+            starRating: $this->requireInt($data, 'stars'),
             description: $this->optionalString($data, 'description'),
             checkInTime: $this->optionalString($data, 'check_in_time'),
             checkOutTime: $this->optionalString($data, 'check_out_time'),
             photos: $this->listOfStrings($data, 'photos'),
             amenities: $this->listOfStrings($data, 'amenities'),
-            rooms: $this->requireListOfObjects($data, 'rooms', self::SUPPLIER),
-            updatedAt: $this->parseUpdatedAt($this->requireString($data, 'updated_at', self::SUPPLIER), self::SUPPLIER),
+            rooms: $this->requireListOfObjects($data, 'rooms'),
+            updatedAt: $this->parseUpdatedAt($this->requireString($data, 'updated_at')),
             rawPayload: $data,
             rawBody: $rawBody,
         );

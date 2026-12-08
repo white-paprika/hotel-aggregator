@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Tests\Unit\IngestionFeature\Adapter;
 
 use App\IngestionFeature\Domain\NormalizedHotel;
+use App\IngestionFeature\Domain\RejectionReason;
 use App\IngestionFeature\Infrastructure\Adapter\Supplier1JsonlAdapter;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
@@ -77,7 +78,7 @@ final class Supplier1JsonlAdapterTest extends TestCase
         self::assertSame(1000, $requests[1]['limit']);
     }
 
-    public function testSkipsMalformedLinesAndStillYieldsValidHotels(): void
+    public function testClassifiesMalformedLinesIntoRejectedInsteadOfSkipping(): void
     {
         $content = "not-json\n" . (string) file_get_contents(__DIR__ . '/../../Fixtures/s1_page.jsonl');
 
@@ -90,6 +91,54 @@ final class Supplier1JsonlAdapterTest extends TestCase
         $pages = iterator_to_array($adapter->pull(), false);
 
         self::assertCount(1, $pages);
-        self::assertCount(2, $pages[0]->hotels);
+        self::assertCount(2, $pages[0]->hotels, 'the valid records still flow');
+        self::assertCount(1, $pages[0]->rejected);
+
+        $rejected = $pages[0]->rejected[0];
+        self::assertSame(RejectionReason::MalformedJson, $rejected->rejectionReason);
+        self::assertSame('not-json', $rejected->rawBody, 'the verbatim line is preserved for quarantine');
+        self::assertNull($rejected->supplierHotelId, 'the id is unparseable — the pull derives it');
+    }
+
+    public function testClassifiesOversizedLinesWithoutDecoding(): void
+    {
+        $oversized = json_encode([
+            'supplier_hotel_id' => 'S1-H-BIG',
+            'blob' => str_repeat('x', 300_000),
+        ], JSON_THROW_ON_ERROR);
+
+        $client = new MockHttpClient([
+            new MockResponse($oversized . "\n", ['http_code' => 200]),
+        ]);
+
+        $adapter = new Supplier1JsonlAdapter($client, new NullLogger());
+
+        $pages = iterator_to_array($adapter->pull(), false);
+
+        self::assertCount(1, $pages);
+        self::assertSame([], $pages[0]->hotels);
+        self::assertCount(1, $pages[0]->rejected);
+        self::assertSame(RejectionReason::RecordTooLarge, $pages[0]->rejected[0]->rejectionReason);
+        self::assertSame($oversized, $pages[0]->rejected[0]->rawBody);
+    }
+
+    public function testClassifiesAMissingFieldWithTheExtractedHotelId(): void
+    {
+        $line = '{"supplier_hotel_id":"S1-H-000042","city":"Moscow"}'; // no name/coords/rooms
+
+        $client = new MockHttpClient([
+            new MockResponse($line . "\n", ['http_code' => 200]),
+        ]);
+
+        $adapter = new Supplier1JsonlAdapter($client, new NullLogger());
+
+        $pages = iterator_to_array($adapter->pull(), false);
+
+        self::assertCount(1, $pages);
+        self::assertSame([], $pages[0]->hotels);
+        self::assertCount(1, $pages[0]->rejected);
+        self::assertSame(RejectionReason::MissingField, $pages[0]->rejected[0]->rejectionReason);
+        self::assertSame('S1-H-000042', $pages[0]->rejected[0]->supplierHotelId);
+        self::assertSame($line, $pages[0]->rejected[0]->rawBody);
     }
 }
