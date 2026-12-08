@@ -87,4 +87,67 @@ final class DbRowTest extends TestCase
 
         DbRow::scalarToInt(null, 'RETURNING id');
     }
+
+    public function testJsonObjectOrNullPassesNullThrough(): void
+    {
+        self::assertNull(DbRow::jsonObjectOrNull(['raw_payload' => null], 'raw_payload', 't'));
+    }
+
+    public function testJsonObjectOrNullDecodesAJsonObjectString(): void
+    {
+        self::assertSame(
+            ['object_key' => 'abc.zst', 'size_bytes' => 5, 'nested' => ['a' => 1]],
+            DbRow::jsonObjectOrNull(['raw_payload_ref' => '{"object_key":"abc.zst","size_bytes":5,"nested":{"a":1}}'], 'raw_payload_ref', 't'),
+        );
+    }
+
+    public function testJsonObjectOrNullAcceptsAnEmptyObject(): void
+    {
+        self::assertSame([], DbRow::jsonObjectOrNull(['raw_payload' => '{}'], 'raw_payload', 't'));
+    }
+
+    public function testJsonObjectOrNullPassesAnAlreadyDecodedObjectThrough(): void
+    {
+        self::assertSame(['a' => 'b'], DbRow::jsonObjectOrNull(['raw_payload' => ['a' => 'b']], 'raw_payload', 't'));
+    }
+
+    public function testJsonObjectOrNullThrowsOnAJsonArray(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('t.raw_payload is not a JSON object (string).');
+
+        DbRow::jsonObjectOrNull(['raw_payload' => '[1,2]'], 'raw_payload', 't');
+    }
+
+    public function testJsonObjectOrNullThrowsOnAJsonScalar(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('t.raw_payload is not a JSON object (string).');
+
+        DbRow::jsonObjectOrNull(['raw_payload' => '"hello"'], 'raw_payload', 't');
+    }
+
+    public function testJsonObjectOrNullThrowsOnANonStringNonArrayValue(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('t.raw_payload is not a JSON object (int).');
+
+        DbRow::jsonObjectOrNull(['raw_payload' => 7], 'raw_payload', 't');
+    }
+
+    public function testJsonObjectOrNullThrowsOnAnAlreadyDecodedList(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('t.raw_payload is not a JSON object (array).');
+
+        DbRow::jsonObjectOrNull(['raw_payload' => [1, 2]], 'raw_payload', 't');
+    }
+
+    public function testJsonObjectOrNullThrowsOnANonStringKey(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('t.raw_payload has a non-string key (int).');
+
+        DbRow::jsonObjectOrNull(['raw_payload' => [0 => 'a', 'b' => 'c']], 'raw_payload', 't');
+    }
 }

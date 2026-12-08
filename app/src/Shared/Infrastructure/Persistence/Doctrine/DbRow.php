@@ -68,6 +68,55 @@ final class DbRow
     }
 
     /**
+     * jsonb column as a JSON object, or null. pdo_pgsql returns jsonb as a
+     * string; a non-object value (JSON array or scalar) or a raw value of an
+     * unexpected type is a shape bug — loud, with table, column and type.
+     * An empty JSON object `{}` decodes to an empty array and passes.
+     *
+     * @param array<string, mixed> $row
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function jsonObjectOrNull(array $row, string $column, string $table): ?array
+    {
+        $value = $row[$column] ?? null;
+
+        if ($value === null) {
+            return null;
+        }
+
+        if (is_string($value)) {
+            try {
+                $decoded = json_decode($value, true, 512, JSON_THROW_ON_ERROR);
+            } catch (\JsonException) {
+                throw new \LogicException(sprintf('%s.%s is not a JSON object (%s).', $table, $column, get_debug_type($value)));
+            }
+
+            if (!is_array($decoded) || (array_is_list($decoded) && $decoded !== [])) {
+                throw new \LogicException(sprintf('%s.%s is not a JSON object (%s).', $table, $column, get_debug_type($value)));
+            }
+
+            return $decoded;
+        }
+
+        if (is_array($value)) {
+            if (array_is_list($value) && $value !== []) {
+                throw new \LogicException(sprintf('%s.%s is not a JSON object (%s).', $table, $column, get_debug_type($value)));
+            }
+
+            foreach ($value as $key => $_) {
+                if (!is_string($key)) {
+                    throw new \LogicException(sprintf('%s.%s has a non-string key (%s).', $table, $column, get_debug_type($key)));
+                }
+            }
+
+            return $value;
+        }
+
+        throw new \LogicException(sprintf('%s.%s is not a JSON object (%s).', $table, $column, get_debug_type($value)));
+    }
+
+    /**
      * The scalar sibling for `fetchOne()` results (RETURNING values).
      */
     public static function scalarToInt(mixed $value, string $what): int

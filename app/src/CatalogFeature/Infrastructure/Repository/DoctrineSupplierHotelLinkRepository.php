@@ -90,21 +90,24 @@ final class DoctrineSupplierHotelLinkRepository implements SupplierHotelLinkRepo
             return null;
         }
 
-        $rawPayloadRefJson = $row['raw_payload_ref'] ?? null;
-        $rawPayloadRef = null;
-        if (is_string($rawPayloadRefJson) && $rawPayloadRefJson !== '') {
-            $decoded = json_decode($rawPayloadRefJson, true);
-            $rawPayloadRef = is_array($decoded) ? RawPayloadRef::fromArray($decoded) : null;
-        }
-
         return new SupplierHotelLinkState(
-            DbRow::intOrNull($row, 'canonical_hotel_id', 'supplier_hotel_links'),
-            $this->decodeJson($row['raw_payload'] ?? null),
-            $rawPayloadRef,
-            DbRow::string($row, 'match_method', 'supplier_hotel_links'),
-            DbRow::string($row, 'confidence_score', 'supplier_hotel_links'),
-            DbRow::bool($row, 'is_locked', 'supplier_hotel_links'),
+            canonicalHotelId: DbRow::intOrNull($row, 'canonical_hotel_id', 'supplier_hotel_links'),
+            rawPayload: DbRow::jsonObjectOrNull($row, 'raw_payload', 'supplier_hotel_links'),
+            rawPayloadRef: $this->decodeRawPayloadRef($row),
+            matchMethod: DbRow::string($row, 'match_method', 'supplier_hotel_links'),
+            confidenceScore: DbRow::string($row, 'confidence_score', 'supplier_hotel_links'),
+            isLocked: DbRow::bool($row, 'is_locked', 'supplier_hotel_links'),
         );
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     */
+    private function decodeRawPayloadRef(array $row): ?RawPayloadRef
+    {
+        $decoded = DbRow::jsonObjectOrNull($row, 'raw_payload_ref', 'supplier_hotel_links');
+
+        return $decoded === null ? null : RawPayloadRef::fromArray($decoded);
     }
 
     public function upsertRaw(string $supplierCode, string $supplierHotelId, ?array $rawPayload, ?RawPayloadRef $rawPayloadRef = null): void
@@ -197,48 +200,4 @@ SQL,
         );
     }
 
-    /**
-     * @param mixed $value jsonb column as returned by pdo_pgsql (string) or already decoded
-     * @return array<string, mixed>|null
-     */
-    private function decodeJson(mixed $value): ?array
-    {
-        if ($value === null) {
-            return null;
-        }
-
-        if (is_array($value)) {
-            return $this->stringKeyed($value);
-        }
-
-        if (is_string($value)) {
-            $decoded = json_decode($value, true);
-
-            return is_array($decoded) ? $this->stringKeyed($decoded) : null;
-        }
-
-        return null;
-    }
-
-    /**
-     * Rebuilds the array keeping only string keys — the raw_payload contract
-     * is a JSON object, so a non-string key means the column is corrupt and
-     * the entry is dropped.
-     *
-     * @param array<mixed, mixed> $value
-     *
-     * @return array<string, mixed>
-     */
-    private function stringKeyed(array $value): array
-    {
-        $result = [];
-
-        foreach ($value as $key => $item) {
-            if (is_string($key)) {
-                $result[$key] = $item;
-            }
-        }
-
-        return $result;
-    }
 }
