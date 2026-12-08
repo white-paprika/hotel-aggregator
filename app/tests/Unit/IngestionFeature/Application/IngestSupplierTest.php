@@ -143,7 +143,7 @@ final class IngestSupplierTest extends TestCase
                 $this->rowsInLastBatch = count($rows);
             }
 
-            public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, ?array $rawPayload, ?RawPayloadRef $rawPayloadRef = null): void
+            public function linkToCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId): void
             {
             }
         };
@@ -543,7 +543,7 @@ final class IngestSupplierTest extends TestCase
                 $this->lastBatch = $rows;
             }
 
-            public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, ?array $rawPayload, ?RawPayloadRef $rawPayloadRef = null): void
+            public function linkToCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId): void
             {
             }
         };

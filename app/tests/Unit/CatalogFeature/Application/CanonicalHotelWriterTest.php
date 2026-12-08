@@ -200,7 +200,7 @@ final class CanonicalHotelWriterTest extends TestCase
             {
             }
 
-            public function attachCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId, ?array $rawPayload, ?RawPayloadRef $rawPayloadRef = null): void
+            public function linkToCanonical(string $supplierCode, string $supplierHotelId, int $canonicalHotelId): void
             {
             }
         };

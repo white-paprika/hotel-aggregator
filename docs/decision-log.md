@@ -3,6 +3,27 @@
 > Timestamped, dated decisions with rationale. Newest first. Each entry names: what was decided,
 > why, and **what would change it**. Consult this before reopening a settled question.
 
+## 2026-12-08 — `linkToCanonical` is UPDATE-only: the pull is the only inserter of `supplier_hotel_links`
+
+**Decided.** `attachCanonical` (INSERT … ON CONFLICT, carrying `raw_payload`/`raw_payload_ref`
+for the insert arm) was replaced by `linkToCanonical(supplierCode, supplierHotelId,
+canonicalHotelId)` — a plain UPDATE of `canonical_hotel_id`/`match_method`/`linked_at`. The
+writer (`onboard()`) no longer proposes raw columns; column-group ownership is now method-level:
+the pull owns every INSERT (row + raw tier snapshot), the canonical writer owns only the linkage.
+
+**Why.** The insert arm was unreachable dead code in production — `prepare()` throws
+`MissingSupplierLink` when the row is absent and `FOR UPDATE` prevents it vanishing mid-write — so
+the raw params existed solely to keep a never-executed INSERT tuple CHECK-valid (the Phase B fix
+after the tier CHECK caught the null tuple). Carrying raw data through the writer blurred the
+two-stage provenance-bridge ownership and invited questions it shouldn't have had to answer.
+UPDATE-only makes the invariant structural: the tier CHECK holds by construction because the pull
+is the only writer that proposes raw columns.
+
+**What would change it.** Any future path that must create a link without a preceding pull (none
+exists today; `upsertRaw`/`upsertRawMany` remain the seeding API). If such a path appears, an
+explicit `insertLinked` (separate method, pull-side semantics) is preferable to resurrecting a
+symmetric insert-or-attach.
+
 ## 2026-12-08 — rawBody is universal AND verbatim: S3 slices the page, never re-encodes
 
 **Decided.** `NormalizedHotel::$rawBody` became **non-nullable and truly verbatim** for

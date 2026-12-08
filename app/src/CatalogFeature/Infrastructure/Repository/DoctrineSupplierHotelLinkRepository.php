@@ -162,39 +162,30 @@ SQL,
         );
     }
 
-    public function attachCanonical(
+    public function linkToCanonical(
         string $supplierCode,
         string $supplierHotelId,
         int $canonicalHotelId,
-        ?array $rawPayload,
-        ?RawPayloadRef $rawPayloadRef = null,
     ): void {
         $this->entityManager->getConnection()->executeStatement(
             <<<'SQL'
-INSERT INTO supplier_hotel_links
-    (supplier_code, supplier_hotel_id, canonical_hotel_id, match_method,
-     confidence_score, is_locked, raw_payload, raw_payload_ref, linked_at)
-VALUES
-    (:supplier_code, :supplier_hotel_id, :canonical_hotel_id, 'auto', '1.00', false, :raw_payload, :raw_payload_ref, :linked_at)
-ON CONFLICT (supplier_code, supplier_hotel_id) DO UPDATE SET
-    canonical_hotel_id = excluded.canonical_hotel_id,
-    match_method = excluded.match_method,
-    linked_at = excluded.linked_at
+UPDATE supplier_hotel_links
+SET canonical_hotel_id = :canonical_hotel_id,
+    match_method = 'auto',
+    linked_at = :linked_at
+WHERE supplier_code = :supplier_code
+  AND supplier_hotel_id = :supplier_hotel_id
 SQL,
             [
                 'supplier_code' => $supplierCode,
                 'supplier_hotel_id' => $supplierHotelId,
                 'canonical_hotel_id' => $canonicalHotelId,
-                'raw_payload' => $rawPayload,
-                'raw_payload_ref' => $rawPayloadRef?->toArray(),
                 'linked_at' => $this->clock->now(),
             ],
             [
                 'supplier_code' => Types::STRING,
                 'supplier_hotel_id' => Types::STRING,
                 'canonical_hotel_id' => Types::BIGINT,
-                'raw_payload' => 'jsonb',
-                'raw_payload_ref' => 'jsonb',
                 'linked_at' => Types::DATETIMETZ_IMMUTABLE,
             ],
         );

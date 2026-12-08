@@ -15,7 +15,6 @@ use App\CatalogFeature\Domain\Repository\InboxClaimResult;
 use App\CatalogFeature\Domain\Repository\IngestionInboxRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\LwwWriteResult;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
-use App\CatalogFeature\Domain\Repository\SupplierHotelLinkState;
 use App\Shared\Domain\Repository\UnitOfWorkInterface;
 use Psr\Log\LoggerInterface;
 
@@ -69,7 +68,7 @@ final class CanonicalHotelWriter
                 if ($prepared->link->hasCanonical()) {
                     $lww = $this->canonicalHotelRepository->upsertLww($prepared->hotel);
                 } else {
-                    $this->onboard($prepared->link, $prepared->hotel, $event);
+                    $this->onboard($prepared->hotel, $event);
                 }
 
                 return WriteExecution::succeeded($lww, $prepared->link->canonicalHotelId);
@@ -115,20 +114,17 @@ final class CanonicalHotelWriter
 
     /**
      * Auto-onboard: a new golden record is always created together with its
-     * supplier link. The raw snapshot was already written by the pull; the
-     * attach proposes the link's CURRENT tier shape (payload or blob ref, as
-     * read under the row lock) so the tier CHECK is satisfied even though the
-     * ON CONFLICT path never writes raw fields.
+     * supplier link. The raw snapshot (and the link row itself) was written
+     * by the pull; the attach is UPDATE-only, so the writer never proposes
+     * raw columns — the tier CHECK holds by construction.
      */
-    private function onboard(SupplierHotelLinkState $link, CanonicalHotel $hotel, NormalizedHotelEvent $event): void
+    private function onboard(CanonicalHotel $hotel, NormalizedHotelEvent $event): void
     {
         $newId = $this->canonicalHotelRepository->insert($hotel);
-        $this->supplierHotelLinkRepository->attachCanonical(
-            $event->supplierCode,
-            $event->supplierHotelId,
-            $newId,
-            $link->rawPayload,
-            $link->rawPayloadRef,
+        $this->supplierHotelLinkRepository->linkToCanonical(
+            supplierCode: $event->supplierCode,
+            supplierHotelId: $event->supplierHotelId,
+            canonicalHotelId: $newId,
         );
     }
 

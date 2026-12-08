@@ -5,8 +5,12 @@ declare(strict_types=1);
 namespace App\CatalogFeature\Domain\Repository;
 
 /**
- * Domain port for the supplier↔canonical provenance bridge. Written in two
- * stages: the pull (raw snapshot) and the canonical writer (FK + match data).
+ * Domain port for the supplier↔canonical provenance bridge. Column-group
+ * ownership: the pull is the ONLY inserter (raw snapshot + row itself, via
+ * upsertRaw/upsertRawMany); the canonical writer only links an existing row
+ * to a golden record (linkToCanonical). An event for a supplier hotel whose
+ * link row is missing is terminal (MissingSupplierLink) — the writer never
+ * fabricates raw snapshots.
  */
 interface SupplierHotelLinkRepositoryInterface
 {
@@ -37,20 +41,15 @@ interface SupplierHotelLinkRepositoryInterface
     public function upsertRawMany(array $rows): void;
 
     /**
-     * Stage B (writer): attach a canonical hotel to the link (auto-onboard),
-     * preserving the raw snapshot written by the pull. The INSERT proposes
-     * the CURRENT tier shape ($rawPayload / $rawPayloadRef, read under the
-     * row lock) so the proposed tuple satisfies the tier CHECK even though
-     * the ON CONFLICT path never writes raw fields — the writer stays inert
-     * to whatever the pull stored.
-     *
-     * @param array<string, mixed>|null $rawPayload
+     * Stage B (writer): attach a canonical hotel to the link row created by
+     * the pull (auto-onboard). UPDATE-only — the raw snapshot columns are
+     * never proposed by the writer, so the tier CHECK holds by construction.
+     * The caller must hold the row lock (findForUpdate) so a concurrent
+     * onboarding serializes instead of duplicating the golden record.
      */
-    public function attachCanonical(
+    public function linkToCanonical(
         string $supplierCode,
         string $supplierHotelId,
         int $canonicalHotelId,
-        ?array $rawPayload,
-        ?RawPayloadRef $rawPayloadRef = null,
     ): void;
 }
