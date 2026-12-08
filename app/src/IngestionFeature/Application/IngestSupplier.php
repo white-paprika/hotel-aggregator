@@ -117,7 +117,7 @@ final class IngestSupplier
 
     private function quarantine(NormalizedHotel $hotel, ContractViolation $violation): void
     {
-        $body = $this->wireBody($hotel);
+        $body = $hotel->rawBody;
 
         $this->quarantineStore->record(new QuarantinedRecord(
             supplierCode: $hotel->supplierCode,
@@ -137,17 +137,6 @@ final class IngestSupplier
             'reason_code' => $violation->reasonCode,
             'reason' => $violation->message,
         ]);
-    }
-
-    /**
-     * The record's body as the supplier sent it: the verbatim wire bytes when
-     * the adapter kept them (S1/S2/S4), otherwise the re-encoded snapshot.
-     * Every size decision (contract check, tier threshold, quarantine body)
-     * measures THIS, never a reconstruction.
-     */
-    private function wireBody(NormalizedHotel $hotel): string
-    {
-        return $hotel->rawBody ?? json_encode($hotel->rawPayload, JSON_THROW_ON_ERROR);
     }
 
     /**
@@ -176,7 +165,7 @@ final class IngestSupplier
 
     private function toSnapshot(NormalizedHotel $hotel): SupplierHotelLinkSnapshot
     {
-        $body = $this->wireBody($hotel);
+        $body = $hotel->rawBody;
 
         if (!$this->tierPolicy->isTiered(strlen($body))) {
             // small snapshot: keep the decoded payload inline in the link row

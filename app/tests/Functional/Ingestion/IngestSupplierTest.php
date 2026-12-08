@@ -47,6 +47,7 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
                         rooms: [['room_type_name' => 'Standard Double', 'capacity' => 2]],
                         updatedAt: new \DateTimeImmutable('2026-01-01T00:10:07Z'),
                         rawPayload: ['supplier_hotel_id' => 'S1-H-000007', 'name' => 'Hotel Seven'],
+                        rawBody: '{"supplier_hotel_id":"S1-H-000007","name":"Hotel Seven"}',
                     ),
                 ], null);
             }
@@ -123,6 +124,7 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
                         rooms: [],
                         updatedAt: new \DateTimeImmutable('2026-01-01T00:10:08Z'),
                         rawPayload: ['supplier_hotel_id' => 'S1-H-000008', 'blob' => str_repeat('x', 300_000)],
+                        rawBody: json_encode(['supplier_hotel_id' => 'S1-H-000008', 'blob' => str_repeat('x', 300_000)], JSON_THROW_ON_ERROR),
                     ),
                 ], null);
             }

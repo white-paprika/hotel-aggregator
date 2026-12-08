@@ -6,14 +6,14 @@ namespace App\IngestionFeature\Domain;
 
 /**
  * Pure contract gate (C4: validate at the normalization point). Returns the
- * first violation found or null. The record size is measured on the wire body
- * when the adapter kept it (rawBody), otherwise on the re-encoded snapshot.
+ * first violation found or null. The record size is measured on rawBody —
+ * the record's canonical wire form produced by the adapter.
  */
 final class ContractValidator
 {
     public function violation(SupplierContract $contract, NormalizedHotel $hotel): ?ContractViolation
     {
-        $body = $hotel->rawBody ?? $this->encode($hotel->rawPayload);
+        $body = $hotel->rawBody;
 
         if (strlen($body) > $contract->maxRecordBytes) {
             return new ContractViolation(
@@ -61,20 +61,5 @@ final class ContractValidator
         }
 
         return null;
-    }
-
-    /**
-     * @param array<string, mixed> $rawPayload
-     */
-    private function encode(array $rawPayload): string
-    {
-        try {
-            return json_encode($rawPayload, JSON_THROW_ON_ERROR);
-        } catch (\JsonException) {
-            // Not encodable => the wire body was kept by the adapter (rawBody)
-            // or the record is garbage. The size check degrades to 0 bytes and
-            // the record passes on size; its other fields are checked below.
-            return '';
-        }
     }
 }

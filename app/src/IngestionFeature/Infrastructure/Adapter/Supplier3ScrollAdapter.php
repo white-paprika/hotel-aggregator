@@ -54,7 +54,8 @@ final class Supplier3ScrollAdapter extends AbstractPullAdapter implements Catalo
                 }
 
                 try {
-                    $page[] = $this->normalize(self::asObject($hotel, self::SUPPLIER, 'scroll hotel record'));
+                    $data = self::asObject($hotel, self::SUPPLIER, 'scroll hotel record');
+                    $page[] = $this->normalize($data, json_encode($data, JSON_THROW_ON_ERROR));
                 } catch (\Throwable $e) {
                     $this->integrationLogger->warning('invalid hotel record skipped', [
                         'supplier_id' => self::SUPPLIER,
@@ -87,9 +88,13 @@ final class Supplier3ScrollAdapter extends AbstractPullAdapter implements Catalo
     }
 
     /**
+     * The scroll contract delivers decoded page objects, not raw text — the
+     * canonical wire form of a record is its re-encoded JSON (deterministic
+     * and complete: json_decode preserves the supplier's key order).
+     *
      * @param array<string, mixed> $data
      */
-    private function normalize(array $data): NormalizedHotel
+    private function normalize(array $data, string $rawBody): NormalizedHotel
     {
         $coordinates = $this->requireArray($data, 'coordinates', self::SUPPLIER);
 
@@ -110,6 +115,7 @@ final class Supplier3ScrollAdapter extends AbstractPullAdapter implements Catalo
             rooms: $this->requireListOfObjects($data, 'rooms', self::SUPPLIER),
             updatedAt: $this->parseUpdatedAt($this->requireString($data, 'updated_at', self::SUPPLIER), self::SUPPLIER),
             rawPayload: $data,
+            rawBody: $rawBody,
         );
     }
 

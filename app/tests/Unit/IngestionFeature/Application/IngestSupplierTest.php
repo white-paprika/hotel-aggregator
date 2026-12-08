@@ -73,6 +73,7 @@ final class IngestSupplierTest extends TestCase
                         rooms: [],
                         updatedAt: new \DateTimeImmutable('2026-01-01T00:10:03Z'),
                         rawPayload: ['name' => 'Hotel'],
+                        rawBody: '{"name":"Hotel"}',
                     ),
                     new NormalizedHotel(
                         supplierCode: 's1',
@@ -91,6 +92,7 @@ final class IngestSupplierTest extends TestCase
                         rooms: [],
                         updatedAt: new \DateTimeImmutable('2026-01-01T00:10:04Z'),
                         rawPayload: ['name' => 'Compliant'],
+                        rawBody: '{"name":"Compliant"}',
                     ),
                 ], null);
             }
@@ -181,6 +183,7 @@ final class IngestSupplierTest extends TestCase
                         rooms: [],
                         updatedAt: new \DateTimeImmutable('2026-01-01T00:10:03Z'),
                         rawPayload: ['name' => 'Hotel'],
+                        rawBody: '{"name":"Hotel"}',
                     ),
                     $ids,
                 );
@@ -333,6 +336,7 @@ final class IngestSupplierTest extends TestCase
                         rooms: [],
                         updatedAt: new \DateTimeImmutable('2026-01-01T00:10:03Z'),
                         rawPayload: ['name' => 'Small'],
+                        rawBody: '{"name":"Small"}',
                     ),
                 ], null);
             }

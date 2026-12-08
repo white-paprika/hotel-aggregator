@@ -3,6 +3,24 @@
 > Timestamped, dated decisions with rationale. Newest first. Each entry names: what was decided,
 > why, and **what would change it**. Consult this before reopening a settled question.
 
+## 2026-12-08 — rawBody is now universal: the ?? json_encode fallback is gone
+
+**Decided.** `NormalizedHotel::$rawBody` became **non-nullable**: every adapter produces
+the record's canonical wire form — verbatim stream text for S1/S2/S4, and for **S3 scroll**
+the re-encoded JSON record (`json_encode` of the decoded object; deterministic and complete
+since `json_decode` preserves the supplier's key order, though not the original byte
+formatting). `ContractValidator` and `IngestSupplier` now measure/serialize `rawBody`
+directly — the `rawBody ?? json_encode(rawPayload)` fallback and its complexity are removed.
+
+**Why.** The fallback existed only because S3 never kept a wire body; making the adapter
+produce one lets every size decision (contract check, tier threshold, quarantine body)
+depend on a single, always-present field. Byte-level fidelity for S3 was never required —
+its records are small, never tiered, and quarantined bodies only need completeness.
+
+**What would change it.** If S3 ever needs byte-exact wire text (e.g. signed-payload
+audit), the scroll adapter must capture source slices instead of re-encoding — that would
+be a new capability, not a return of the fallback.
+
 ## 2026-12-02 — `isSingleRequest()` → `PullShape` enum (readability refactor)
 
 **Decided.** `CatalogSourceInterface::isSingleRequest(): bool` is replaced by

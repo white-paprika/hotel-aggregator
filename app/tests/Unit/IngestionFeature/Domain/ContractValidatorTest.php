@@ -116,7 +116,7 @@ final class ContractValidatorTest extends TestCase
             rooms: $rooms,
             updatedAt: new \DateTimeImmutable('2026-01-01T00:10:03Z'),
             rawPayload: $rawPayload,
-            rawBody: $rawBody,
+            rawBody: $rawBody ?? json_encode($rawPayload, JSON_THROW_ON_ERROR),
         );
     }
 }
