@@ -98,43 +98,11 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
 
     public function testOversizedRecordIsRejectedWholeIntoQuarantine(): void
     {
-        $source = new class implements CatalogSourceInterface {
-            public function pullShape(): PullShape
-            {
-                return PullShape::PerPage;
-            }
-
-            public function pull(?string $cursor = null): \Generator
-            {
-                yield new PullPage([
-                    new NormalizedHotel(
-                        supplierCode: 's1',
-                        supplierHotelId: 'S1-H-000008',
-                        name: 'Blob Hotel',
-                        city: 'Moscow',
-                        address: null,
-                        latitude: '55.7',
-                        longitude: '37.6',
-                        starRating: 4,
-                        description: null,
-                        checkInTime: null,
-                        checkOutTime: null,
-                        photos: [],
-                        amenities: [],
-                        rooms: [],
-                        updatedAt: new \DateTimeImmutable('2026-01-01T00:10:08Z'),
-                        rawPayload: ['supplier_hotel_id' => 'S1-H-000008', 'blob' => str_repeat('x', 300_000)],
-                        rawBody: json_encode(['supplier_hotel_id' => 'S1-H-000008', 'blob' => str_repeat('x', 300_000)], JSON_THROW_ON_ERROR),
-                    ),
-                ], null);
-            }
-        };
-
         /** @var IngestSupplier $ingest */
         $ingest = static::getContainer()->get(IngestSupplier::class);
 
         // nothing of the violating record is ingested — no link, no outbox
-        self::assertSame(0, $ingest->ingest('s1', $source));
+        self::assertSame(0, $ingest->ingest('s1', $this->violatingSource('s1')));
         self::assertSame(0, $this->countRows('supplier_hotel_links'));
         self::assertSame(0, $this->countRows('outbox_messages'));
 
@@ -161,5 +129,73 @@ final class IngestSupplierTest extends IngestionFunctionalTestCase
         $body = (string) $client->download('ingestion-quarantine', (string) $row['object_key']);
         self::assertStringContainsString('S1-H-000008', $body);
         self::assertStringContainsString(str_repeat('x', 100), $body);
+    }
+
+    public function testReQuarantiningTheSameRecordIsIdempotentAndCrossSupplierBodiesKeepTheirOwnRows(): void
+    {
+        /** @var IngestSupplier $ingest */
+        $ingest = static::getContainer()->get(IngestSupplier::class);
+
+        // first rejection creates the row
+        self::assertSame(0, $ingest->ingest('s1', $this->violatingSource('s1')));
+        self::assertSame(1, $this->countRows('raw_quarantine'));
+
+        // a page-transaction retry re-encounters the SAME violating record —
+        // the widened unique key makes the re-quarantine a no-op, not a crash
+        self::assertSame(0, $ingest->ingest('s1', $this->violatingSource('s1')));
+        self::assertSame(1, $this->countRows('raw_quarantine'));
+
+        // a byte-identical body from ANOTHER supplier keeps its own row
+        self::assertSame(0, $ingest->ingest('s2', $this->violatingSource('s2')));
+        self::assertSame(2, $this->countRows('raw_quarantine'));
+
+        $rows = $this->entityManager->getConnection()->executeQuery(
+            "SELECT supplier_code, object_key FROM raw_quarantine ORDER BY supplier_code",
+        )->fetchAllAssociative();
+        self::assertCount(2, $rows);
+        self::assertSame(['s1', 's2'], array_column($rows, 'supplier_code'));
+        self::assertStringContainsString('s1/', (string) $rows[0]['object_key']);
+        self::assertStringContainsString('s2/', (string) $rows[1]['object_key']);
+    }
+
+    private function violatingSource(string $supplierCode): CatalogSourceInterface
+    {
+        return new class($supplierCode) implements CatalogSourceInterface {
+            public function __construct(private readonly string $supplierCode)
+            {
+            }
+
+            public function pullShape(): PullShape
+            {
+                return PullShape::PerPage;
+            }
+
+            public function pull(?string $cursor = null): \Generator
+            {
+                $rawBody = json_encode(['supplier_hotel_id' => 'S1-H-000008', 'blob' => str_repeat('x', 300_000)], JSON_THROW_ON_ERROR);
+
+                yield new PullPage([
+                    new NormalizedHotel(
+                        supplierCode: $this->supplierCode,
+                        supplierHotelId: 'S1-H-000008',
+                        name: 'Blob Hotel',
+                        city: 'Moscow',
+                        address: null,
+                        latitude: '55.7',
+                        longitude: '37.6',
+                        starRating: 4,
+                        description: null,
+                        checkInTime: null,
+                        checkOutTime: null,
+                        photos: [],
+                        amenities: [],
+                        rooms: [],
+                        updatedAt: new \DateTimeImmutable('2026-01-01T00:10:08Z'),
+                        rawPayload: ['supplier_hotel_id' => 'S1-H-000008', 'blob' => str_repeat('x', 300_000)],
+                        rawBody: $rawBody,
+                    ),
+                ], null);
+            }
+        };
     }
 }

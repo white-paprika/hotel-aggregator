@@ -18,6 +18,11 @@ use Symfony\Component\Uid\Uuid;
  * `raw_quarantine` for querying and reconciliation. The body never enters
  * Postgres.
  *
+ * Idempotent by the widened unique key (supplier_code, supplier_hotel_id,
+ * sha256): re-quarantining the same body for the same supplier hotel after a
+ * page-transaction retry is a no-op, not a crash — the pull's retry loop
+ * would otherwise fail on the very record it must preserve.
+ *
  * Failure semantics: any exception propagates — quarantine is a hard
  * dependency of the reject path (a record we cannot preserve must stop the
  * pull, not vanish).
@@ -51,6 +56,7 @@ INSERT INTO raw_quarantine
     (id, supplier_code, supplier_hotel_id, reason_code, object_key, size_bytes, sha256, occurred_at)
 VALUES
     (:id, :supplier_code, :supplier_hotel_id, :reason_code, :object_key, :size_bytes, :sha256, :occurred_at)
+ON CONFLICT (supplier_code, supplier_hotel_id, sha256) DO NOTHING
 SQL,
             [
                 'id' => (string) Uuid::v7(),

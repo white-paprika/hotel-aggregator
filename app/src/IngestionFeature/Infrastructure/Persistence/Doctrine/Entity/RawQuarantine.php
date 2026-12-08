@@ -12,10 +12,15 @@ use Doctrine\ORM\Mapping as ORM;
  * content-addressed object in minio (object_key + sha256); this row is the
  * query/reconciliation surface. `resolved_at` marks the lifecycle transition
  * after the supplier fixed the record and a re-pull succeeded.
+ *
+ * Idempotency: the unique key is the supplier record identity + content hash —
+ * re-quarantining the SAME body for the SAME supplier hotel dedupes (the
+ * store's ON CONFLICT DO NOTHING), while a changed-but-still-violating body
+ * or a byte-identical body from ANOTHER supplier both keep their own row.
  */
 #[ORM\Entity]
 #[ORM\Table(name: 'raw_quarantine')]
-#[ORM\Index(name: 'idx_raw_quarantine_supplier', columns: ['supplier_code', 'supplier_hotel_id'])]
+#[ORM\UniqueConstraint(name: 'uniq_raw_quarantine_record', columns: ['supplier_code', 'supplier_hotel_id', 'sha256'])]
 #[ORM\Index(name: 'idx_raw_quarantine_unresolved', columns: ['supplier_code', 'supplier_hotel_id'], options: ['where' => 'resolved_at IS NULL'])]
 class RawQuarantine
 {

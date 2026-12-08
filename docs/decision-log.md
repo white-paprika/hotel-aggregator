@@ -3,6 +3,38 @@
 > Timestamped, dated decisions with rationale. Newest first. Each entry names: what was decided,
 > why, and **what would change it**. Consult this before reopening a settled question.
 
+## 2026-12-08 — Quarantine unique key widened to (supplier_code, supplier_hotel_id, sha256); record() is idempotent
+
+**Decided.** `raw_quarantine`'s unique key changed from `sha256` to
+`(supplier_code, supplier_hotel_id, sha256)` (`uniq_raw_quarantine_record`), and
+`MinioQuarantineStore::record()` inserts with `ON CONFLICT DO NOTHING`. The redundant plain
+`idx_raw_quarantine_supplier` index was dropped (the unique index's prefix serves those queries).
+
+**Why.** The pull quarantines BEFORE the page transaction (durability-first), so any page-tx
+retry re-encounters the same violating record and re-quarantined it — with the old key that was
+a unique violation that crashed the pull at the same record on every retry: the supplier became
+permanently un-pullable (P0-1 of `docs/ingestion-deep-review.md`). The widened key keeps
+re-quarantine a no-op, lets a changed-but-still-violating body record a new row (history per
+record version), and lets a byte-identical body from ANOTHER supplier keep its own row instead of
+colliding cross-supplier.
+
+**What would change it.** A need to dedupe quarantine globally by content (cross-supplier
+dedupe) — flip the key back, but then `record()` must still be conflict-tolerant.
+
+## 2026-12-08 — Test env: Doctrine metadata cache pinned to array (stale-metadata trap fixed)
+
+**Decided.** `when@test` sets `doctrine.orm.metadata_cache_driver: type: array`.
+
+**Why.** The container image sets `APP_DEBUG=0`, so `KernelTestCase::bootKernel()` boots
+NON-debug — where DoctrineBundle keeps the default filesystem metadata cache
+(`var/cache/test/doctrine/orm/default_metadata.php`, TTL 0, populated on first boot). Entity
+edits then never reach the functional suite's schema rebuild: the widened quarantine key was
+invisible to the tests until the stale cache file was removed. Pinning the test env to an array
+cache makes the suite immune regardless of the debug flag.
+
+**What would change it.** A test run whose runtime cost of metadata loading matters (it does
+not at this scale).
+
 ## 2026-12-08 — `linkToCanonical` is UPDATE-only: the pull is the only inserter of `supplier_hotel_links`
 
 **Decided.** `attachCanonical` (INSERT … ON CONFLICT, carrying `raw_payload`/`raw_payload_ref`
