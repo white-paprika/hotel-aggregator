@@ -17,6 +17,9 @@ jobs:
         with:
           php-version: '8.5'
           coverage: none
+          # ext-zstd mirrors the Docker image — ZstdCompressorTest exercises
+          # the real codec instead of skipping.
+          extensions: zstd
 
       # ext-amqp exists only inside the Docker image; PHPStan and the unit
       # suite never touch the transport, so the platform check is skipped.
