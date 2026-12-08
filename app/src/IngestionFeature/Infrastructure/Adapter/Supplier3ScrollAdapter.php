@@ -8,11 +8,18 @@ use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\API\Service\PullPage;
 use App\IngestionFeature\Domain\NormalizedHotel;
+use App\IngestionFeature\Infrastructure\Adapter\Support\JsonArraySlicer;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 /**
  * S3 adapter: scroll API (`cursor`/`limit`, `next_cursor`) — the live source.
+ *
+ * Buffered by design (contractually small pages, PAGE_LIMIT rows): the raw
+ * page body is read as text, the `hotels` array is SLICED into per-record
+ * source texts (JsonArraySlicer — json_decode cannot give the original bytes
+ * back), and each record is decoded FROM its slice: rawBody is the verbatim
+ * wire text, rawPayload derives from it — never the other way around.
  */
 final class Supplier3ScrollAdapter extends AbstractPullAdapter implements CatalogSourceInterface
 {
@@ -37,25 +44,35 @@ final class Supplier3ScrollAdapter extends AbstractPullAdapter implements Catalo
             $response = $this->client->request('GET', '/api/hotels', ['query' => $query]);
             $this->guardResponse($response, self::SUPPLIER, '/api/hotels');
 
+            $content = $response->getContent();
+
             try {
-                $body = self::asObject($response->toArray(false), self::SUPPLIER, 'scroll page');
+                $decoded = json_decode($content, true, 512, JSON_THROW_ON_ERROR);
             } catch (\JsonException) {
                 throw new SupplierPullFailedException(self::SUPPLIER, 'malformed scroll page (not JSON)');
             }
+
+            $body = self::asObject($decoded, self::SUPPLIER, 'scroll page');
 
             if (!isset($body['hotels']) || !is_array($body['hotels'])) {
                 throw new SupplierPullFailedException(self::SUPPLIER, 'malformed scroll page (missing hotels)');
             }
 
+            $slices = JsonArraySlicer::elements($content, 'hotels');
+            if (count($slices) !== count($body['hotels'])) {
+                throw new SupplierPullFailedException(self::SUPPLIER, 'malformed scroll page (hotels array could not be sliced)');
+            }
+
             $page = [];
-            foreach ($body['hotels'] as $hotel) {
+            $hotels = array_values($body['hotels']);
+            foreach ($hotels as $i => $hotel) {
                 if (!is_array($hotel)) {
                     continue;
                 }
 
                 try {
                     $data = self::asObject($hotel, self::SUPPLIER, 'scroll hotel record');
-                    $page[] = $this->normalize($data, json_encode($data, JSON_THROW_ON_ERROR));
+                    $page[] = $this->normalize($data, $slices[$i]);
                 } catch (\Throwable $e) {
                     $this->integrationLogger->warning('invalid hotel record skipped', [
                         'supplier_id' => self::SUPPLIER,
@@ -88,9 +105,8 @@ final class Supplier3ScrollAdapter extends AbstractPullAdapter implements Catalo
     }
 
     /**
-     * The scroll contract delivers decoded page objects, not raw text — the
-     * canonical wire form of a record is its re-encoded JSON (deterministic
-     * and complete: json_decode preserves the supplier's key order).
+     * The record's wire text is the slice JsonArraySlicer cut from the page
+     * body — rawPayload is decoded FROM it.
      *
      * @param array<string, mixed> $data
      */

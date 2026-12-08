@@ -8,11 +8,10 @@ namespace App\IngestionFeature\Domain;
  * One normalized supplier hotel, as produced by an adapter (pull-side record).
  * `rawPayload` is the full supplier snapshot — written to
  * `supplier_hotel_links.raw_payload` by the pull, never put on the queue.
- * `rawBody` is the record's canonical wire form — verbatim text where the
- * adapter reads it from the stream (S1/S2/S4 line or element); for S3 scroll
- * the adapter decodes page objects, so it is the re-encoded JSON record.
- * Every size decision (contract check, tier threshold, quarantine body)
- * measures rawBody — never a reconstruction.
+ * `rawBody` is the verbatim wire text of the record (S1/S4 jsonl line, S2
+ * hotel element XML, S3 the exact source slice cut from the scroll page) —
+ * every size decision (contract check, tier threshold, quarantine body)
+ * measures rawBody; rawPayload is decoded FROM it, never re-encoded.
  */
 final class NormalizedHotel
 {

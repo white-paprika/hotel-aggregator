@@ -3,23 +3,28 @@
 > Timestamped, dated decisions with rationale. Newest first. Each entry names: what was decided,
 > why, and **what would change it**. Consult this before reopening a settled question.
 
-## 2026-12-08 — rawBody is now universal: the ?? json_encode fallback is gone
+## 2026-12-08 — rawBody is universal AND verbatim: S3 slices the page, never re-encodes
 
-**Decided.** `NormalizedHotel::$rawBody` became **non-nullable**: every adapter produces
-the record's canonical wire form — verbatim stream text for S1/S2/S4, and for **S3 scroll**
-the re-encoded JSON record (`json_encode` of the decoded object; deterministic and complete
-since `json_decode` preserves the supplier's key order, though not the original byte
-formatting). `ContractValidator` and `IngestSupplier` now measure/serialize `rawBody`
-directly — the `rawBody ?? json_encode(rawPayload)` fallback and its complexity are removed.
+**Decided.** `NormalizedHotel::$rawBody` became **non-nullable and truly verbatim** for
+every supplier. S1/S2/S4 keep the stream text they already had; **S3 scroll** now reads the
+raw page body (`getContent()` — S3 pages are contractually small, buffered by design) and
+slices the `hotels` array into per-record source texts with a small
+string/escape/depth-aware `JsonArraySlicer` (json_decode cannot give the original bytes
+back). Each record's `rawPayload` is decoded **FROM its slice** — wire text first, decoded
+payload second, never the other way around. The `rawBody ?? json_encode(rawPayload)`
+fallback and the S3 re-encode are both gone; `ContractValidator` and `IngestSupplier` read
+`rawBody` directly.
 
-**Why.** The fallback existed only because S3 never kept a wire body; making the adapter
-produce one lets every size decision (contract check, tier threshold, quarantine body)
-depend on a single, always-present field. Byte-level fidelity for S3 was never required —
-its records are small, never tiered, and quarantined bodies only need completeness.
+**Why.** The re-encode was a workaround for "the text is already gone" (`toArray()` discards
+it) — semantically backwards for a field documented as the wire form, and it made S3's
+quarantine bodies/size checks depend on a reconstruction. The slicer restores the correct
+data direction: body → decode → payload, uniformly across all four adapters. A slice-count
+mismatch against the decoded page is a loud `SupplierPullFailedException` (truncated or
+unparseable pages can never silently mispair records).
 
-**What would change it.** If S3 ever needs byte-exact wire text (e.g. signed-payload
-audit), the scroll adapter must capture source slices instead of re-encoding — that would
-be a new capability, not a return of the fallback.
+**What would change it.** A future delivery mode whose records genuinely have no wire text
+would need a real "canonical serialization" contract for rawBody — but no current supplier
+has that shape.
 
 ## 2026-12-02 — `isSingleRequest()` → `PullShape` enum (readability refactor)
 

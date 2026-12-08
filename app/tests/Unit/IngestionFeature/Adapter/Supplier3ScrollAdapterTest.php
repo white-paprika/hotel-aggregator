@@ -36,6 +36,34 @@ final class Supplier3ScrollAdapterTest extends TestCase
         self::assertSame('9000.00', $hotel->rooms[0]['price_per_night']);
     }
 
+    public function testRawBodyIsTheVerbatimSourceSliceNotAReencode(): void
+    {
+        // Deliberately unusual formatting: a re-encode would collapse this,
+        // so matching the odd spacing proves the slice is source text.
+        $page = <<<'JSON'
+{"hotels": [
+   {  "supplier_hotel_id" : "S3-H-00042", "name": "Spaced Hotel", "city": "Moscow",
+      "coordinates": {"lat": "55.7", "lng": "37.6"}, "stars": 4,
+      "rooms": [], "updated_at": "2026-01-01T00:00:02Z" }
+], "next_cursor": null}
+JSON;
+
+        $client = new MockHttpClient([
+            new MockResponse($page, ['http_code' => 200, 'response_headers' => ['Content-Type' => 'application/json']]),
+        ]);
+
+        $adapter = new Supplier3ScrollAdapter($client, new NullLogger());
+
+        $hotel = iterator_to_array($adapter->pull(), false)[0]->hotels[0];
+
+        self::assertSame(
+            '{  "supplier_hotel_id" : "S3-H-00042", "name": "Spaced Hotel", "city": "Moscow",' . "\n"
+            . '      "coordinates": {"lat": "55.7", "lng": "37.6"}, "stars": 4,' . "\n"
+            . '      "rooms": [], "updated_at": "2026-01-01T00:00:02Z" }',
+            $hotel->rawBody,
+        );
+    }
+
     public function testFollowsNextCursorUntilNull(): void
     {
         $requests = [];
