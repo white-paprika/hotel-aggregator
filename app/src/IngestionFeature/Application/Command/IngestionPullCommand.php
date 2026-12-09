@@ -37,7 +37,7 @@ final class IngestionPullCommand extends Command
 
     protected function configure(): void
     {
-        $this->addArgument('supplier', InputArgument::REQUIRED, 'Supplier code: s1 | s2 | s3');
+        $this->addArgument('supplier', InputArgument::REQUIRED, 'Supplier code: s1 | s2 | s3 | s4');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int

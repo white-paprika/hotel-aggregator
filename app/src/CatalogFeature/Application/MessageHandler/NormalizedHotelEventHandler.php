@@ -44,9 +44,10 @@ final class NormalizedHotelEventHandler
 
         match ($result->outcome) {
             WriteOutcome::Terminal => $this->postProcessTerminal($event, $result),
-            WriteOutcome::Succeeded => $this->postProcessSucceeded($event),
-            // Duplicate: the final outcome for this message already exists — nothing to do.
-            WriteOutcome::Duplicate => null,
+            // Succeeded and Duplicate both resolve stale failures: Duplicate
+            // is the redelivery retry of a success whose resolution step may
+            // have failed on the first delivery.
+            WriteOutcome::Succeeded, WriteOutcome::Duplicate => $this->resolveStaleFailures($event),
         };
 
         // Single counting point: the outcome decides the metric.
@@ -87,6 +88,7 @@ final class NormalizedHotelEventHandler
                 $event->supplierHotelId,
                 $result->terminalKind(),
                 $result->reason ?? '',
+                $event->updatedAt,
             );
 
             return true;
@@ -116,14 +118,15 @@ final class NormalizedHotelEventHandler
     }
 
     /**
-     * Success postprocessing: the hotel is canonical, so any previously
-     * recorded failure for it is obsolete. Deliberately outside any
-     * transaction (single autocommit UPDATE): if it fails, the redelivery
-     * returns Duplicate and skips this step — resolution is eventual, it
-     * happens again on the next successful write for this hotel.
+     * Success/duplicate postprocessing: the hotel is canonical, so failures
+     * about OLDER data are obsolete. Deliberately outside any transaction
+     * (single autocommit UPDATE): if it fails, the redelivery arrives as
+     * Duplicate and retries it here. The repository guards with the
+     * supplier-timestamp comparison — a newer failure about newer data
+     * survives an older success.
      */
-    private function postProcessSucceeded(NormalizedHotelEvent $event): void
+    private function resolveStaleFailures(NormalizedHotelEvent $event): void
     {
-        $this->ingestionFailureRepository->markResolved($event->supplierCode, $event->supplierHotelId);
+        $this->ingestionFailureRepository->markResolved($event->supplierCode, $event->supplierHotelId, $event->updatedAt);
     }
 }

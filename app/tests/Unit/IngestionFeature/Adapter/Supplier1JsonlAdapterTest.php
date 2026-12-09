@@ -141,4 +141,24 @@ final class Supplier1JsonlAdapterTest extends TestCase
         self::assertSame('S1-H-000042', $pages[0]->rejected[0]->supplierHotelId);
         self::assertSame($line, $pages[0]->rejected[0]->rawBody);
     }
+
+    public function testAPageAboveTheDeclaredCeilingFailsLoudly(): void
+    {
+        // the buffered-by-design S1 page must fail on its DECLARED size
+        // before the body is buffered — the injectable ceiling makes the
+        // tripwire testable without a 256 MiB fixture.
+        $client = new MockHttpClient([
+            new MockResponse(str_repeat('x', 11), [
+                'http_code' => 200,
+                'response_headers' => ['Content-Length' => '11'],
+            ]),
+        ]);
+
+        $adapter = new Supplier1JsonlAdapter($client, new NullLogger(), maxPageBytes: 10);
+
+        $this->expectException(\App\IngestionFeature\Domain\Exception\SupplierPullFailedException::class);
+        $this->expectExceptionMessage('page ceiling');
+
+        iterator_to_array($adapter->pull(), false);
+    }
 }

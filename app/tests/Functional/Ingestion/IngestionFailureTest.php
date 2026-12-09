@@ -55,8 +55,8 @@ final class IngestionFailureTest extends IngestionFunctionalTestCase
         $handler($this->event('S1-H-000078', '2026-01-01T00:10:03Z', starRating: 99));
         self::assertSame(1, $this->countRows('ingestion_failures'));
 
-        // supplier fixed the data → a fresh event succeeds in the same tx as
-        // markResolved: the open failure is resolved, not deleted.
+        // supplier fixed the data → a fresh event (newer supplier timestamp)
+        // succeeds; the resolution clears failures about older data.
         $handler($this->event('S1-H-000078', '2026-01-01T00:11:03Z', starRating: 4));
 
         self::assertSame(1, $this->countRows('ingestion_failures'));
@@ -69,6 +69,27 @@ final class IngestionFailureTest extends IngestionFunctionalTestCase
 
         self::assertNotFalse($resolvedAt);
         self::assertNotNull($resolvedAt);
+    }
+
+    public function testASuccessOlderThanTheFailureDoesNotResolveIt(): void
+    {
+        $handler = $this->handler();
+        $this->seedLink('S1-H-000079');
+
+        // the failure is about NEWER supplier data than the success that
+        // follows it — resolution compares supplier timestamps, so the
+        // failure survives.
+        $handler($this->event('S1-H-000079', '2026-01-01T00:11:03Z', starRating: 99));
+        self::assertSame(1, $this->countRows('ingestion_failures'));
+
+        $handler($this->event('S1-H-000079', '2026-01-01T00:10:03Z', starRating: 4));
+
+        $resolvedAt = $this->entityManager->getConnection()->executeQuery(
+            'SELECT resolved_at FROM ingestion_failures WHERE supplier_hotel_id = :id',
+            ['id' => 'S1-H-000079'],
+        )->fetchOne();
+
+        self::assertNull($resolvedAt, 'an older success must not clear a newer failure');
     }
 
     private function handler(): NormalizedHotelEventHandler

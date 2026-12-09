@@ -58,19 +58,20 @@ final class NormalizedHotelEventHandlerTest extends TestCase
         self::assertSame(1, $inbox->consumed);
     }
 
-    public function testDuplicateDeliveryDoesNotMarkFailuresResolved(): void
+    public function testDuplicateDeliveryRetriesTheStaleFailureResolution(): void
     {
         $failures = $this->failureRepository();
         $inbox = $this->inbox(claim: true);
         $counter = $this->counter();
-        // the WRITER's gate was already consumed: write() returns Duplicate and
-        // the handler must do zero follow-up work — not even the resolved-mark
+        // the WRITER's gate was already consumed: write() returns Duplicate —
+        // a redelivery of a success whose resolution step may have failed on
+        // the first delivery; the handler retries the resolution here
         $handler = $this->handler($inbox, $failures, $this->unlinkedRow(), writerInboxClaim: false, counter: $counter);
 
         $handler($this->validEvent()); // must not throw
 
         self::assertSame(0, $failures->recorded);
-        self::assertSame(0, $failures->resolved);
+        self::assertSame(1, $failures->resolved);
         self::assertSame(0, $inbox->consumed);
         self::assertSame(1, $counter->metrics['ingestion.write.duplicate'] ?? 0);
     }
@@ -200,7 +201,7 @@ final class NormalizedHotelEventHandlerTest extends TestCase
             public ?TerminalReason $lastKind = null;
             public int $resolved = 0;
 
-            public function record(string $messageId, string $supplierCode, string $supplierHotelId, TerminalReason $kind, string $failureReason): string
+            public function record(string $messageId, string $supplierCode, string $supplierHotelId, TerminalReason $kind, string $failureReason, \DateTimeImmutable $eventUpdatedAt): string
             {
                 ++$this->recorded;
                 $this->lastReason = $failureReason;
@@ -209,7 +210,7 @@ final class NormalizedHotelEventHandlerTest extends TestCase
                 return 'failure-id';
             }
 
-            public function markResolved(string $supplierCode, string $supplierHotelId): int
+            public function markResolved(string $supplierCode, string $supplierHotelId, \DateTimeImmutable $updatedAt): int
             {
                 ++$this->resolved;
 

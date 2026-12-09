@@ -19,12 +19,16 @@ interface IngestionFailureRepositoryInterface
         string $supplierHotelId,
         TerminalReason $kind,
         string $failureReason,
+        \DateTimeImmutable $eventUpdatedAt,
     ): string;
 
     /**
-     * Lifecycle: a later event for the same supplier hotel was written
-     * successfully, so its open failures are resolved. Returns the number of
-     * rows resolved (0 in the common case).
+     * Lifecycle: an event for the same supplier hotel was written
+     * successfully, so failures about OLDER data are resolved. The guard
+     * compares supplier timestamps (event_updated_at < $updatedAt): a newer
+     * failure about newer data survives, and a success older than the
+     * failure never clears it. Returns the number of rows resolved (0 in the
+     * common case).
      */
-    public function markResolved(string $supplierCode, string $supplierHotelId): int;
+    public function markResolved(string $supplierCode, string $supplierHotelId, \DateTimeImmutable $updatedAt): int;
 }

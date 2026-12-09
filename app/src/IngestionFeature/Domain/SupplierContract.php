@@ -27,7 +27,8 @@ final class SupplierContract
      * huge records — that is its reason to exist — capped at 16 MiB: above
      * the cap even S4 is rejected into quarantine. The 256 KiB *inline*
      * threshold is NOT here: it is a storage policy (SnapshotTierPolicy),
-     * not a contract limit.
+     * not a contract limit. An unknown supplier code is a configuration bug
+     * — fail fast instead of silently assuming small-record limits.
      */
     public static function for(string $supplierCode): self
     {
@@ -40,14 +41,15 @@ final class SupplierContract
                 maxPhotoUrlChars: 2_048,
                 maxRooms: 500,
             ),
-            default => new self(
+            's1', 's2', 's3' => new self(
                 supplierCode: $supplierCode,
-                maxRecordBytes: 262_144, // 256 KiB — the old stopgap cap becomes a reject limit
+                maxRecordBytes: 262_144, // 256 KiB
                 maxDescriptionChars: 10_000,
                 maxPhotos: 20,
                 maxPhotoUrlChars: 2_048,
                 maxRooms: 500,
             ),
+            default => throw new \InvalidArgumentException(sprintf('Unknown supplier "%s".', $supplierCode)),
         };
     }
 }

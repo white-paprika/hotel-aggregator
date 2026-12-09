@@ -9,7 +9,7 @@ namespace App\IngestionFeature\Domain;
  * machine-readable reason from the shared rejection taxonomy (metric + log
  * dimension) and a human message.
  */
-final class ContractViolation
+final class SupplierContractViolation
 {
     public function __construct(
         public readonly RejectionReason $rejectionReason,

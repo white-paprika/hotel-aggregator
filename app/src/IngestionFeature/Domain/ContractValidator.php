@@ -21,12 +21,12 @@ final class ContractValidator
 
     private const TIME_PATTERN = '/^\d{2}:\d{2}$/';
 
-    public function violation(SupplierContract $contract, NormalizedHotel $hotel): ?ContractViolation
+    public function violation(SupplierContract $contract, NormalizedHotel $hotel): ?SupplierContractViolation
     {
         $body = $hotel->rawBody;
 
         if (strlen($body) > $contract->maxRecordBytes) {
-            return new ContractViolation(
+            return new SupplierContractViolation(
                 RejectionReason::RecordTooLarge,
                 sprintf(
                     'record is %d bytes, limit is %d',
@@ -37,7 +37,7 @@ final class ContractValidator
         }
 
         if ($hotel->description !== null && mb_strlen($hotel->description) > $contract->maxDescriptionChars) {
-            return new ContractViolation(
+            return new SupplierContractViolation(
                 RejectionReason::DescriptionTooLong,
                 sprintf(
                     'description is %d chars, limit is %d',
@@ -48,7 +48,7 @@ final class ContractValidator
         }
 
         if (count($hotel->photos) > $contract->maxPhotos) {
-            return new ContractViolation(
+            return new SupplierContractViolation(
                 RejectionReason::TooManyPhotos,
                 sprintf('photos count is %d, limit is %d', count($hotel->photos), $contract->maxPhotos),
             );
@@ -56,7 +56,7 @@ final class ContractValidator
 
         foreach ($hotel->photos as $url) {
             if (mb_strlen($url) > $contract->maxPhotoUrlChars) {
-                return new ContractViolation(
+                return new SupplierContractViolation(
                     RejectionReason::PhotoUrlTooLong,
                     sprintf('photo url is %d chars, limit is %d', mb_strlen($url), $contract->maxPhotoUrlChars),
                 );
@@ -64,21 +64,21 @@ final class ContractValidator
         }
 
         if (count($hotel->rooms) > $contract->maxRooms) {
-            return new ContractViolation(
+            return new SupplierContractViolation(
                 RejectionReason::TooManyRooms,
                 sprintf('rooms count is %d, limit is %d', count($hotel->rooms), $contract->maxRooms),
             );
         }
 
         if ($hotel->starRating < 1 || $hotel->starRating > 5) {
-            return new ContractViolation(
+            return new SupplierContractViolation(
                 RejectionReason::InvalidStarRating,
                 sprintf('star rating must be between 1 and 5, got %d', $hotel->starRating),
             );
         }
 
         if (preg_match(self::COORD_PATTERN, $hotel->latitude) !== 1 || preg_match(self::COORD_PATTERN, $hotel->longitude) !== 1) {
-            return new ContractViolation(
+            return new SupplierContractViolation(
                 RejectionReason::InvalidCoordinates,
                 sprintf('coordinates "%s", "%s" are not decimal strings', $hotel->latitude, $hotel->longitude),
             );
@@ -86,7 +86,7 @@ final class ContractValidator
 
         foreach (['check_in' => $hotel->checkInTime, 'check_out' => $hotel->checkOutTime] as $label => $time) {
             if ($time !== null && preg_match(self::TIME_PATTERN, $time) !== 1) {
-                return new ContractViolation(
+                return new SupplierContractViolation(
                     RejectionReason::InvalidTime,
                     sprintf('invalid %s time "%s"; expected HH:MM', $label, $time),
                 );

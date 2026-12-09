@@ -13,6 +13,9 @@ use Doctrine\ORM\Mapping as ORM;
  * the queue separation IS the classification (`failed` = transient only).
  * `failure_kind` is the machine-readable TerminalReason; `resolved_at` marks
  * the lifecycle transition when a later successful write made it obsolete.
+ * `event_updated_at` is the FAILING event's supplier timestamp — resolution
+ * compares supplier time to supplier time (occurred_at is wall clock and
+ * cannot be compared with it).
  */
 #[ORM\Entity]
 #[ORM\Table(name: 'ingestion_failures')]
@@ -42,6 +45,9 @@ class IngestionFailure
     #[ORM\Column(name: 'occurred_at', type: Types::DATETIMETZ_IMMUTABLE)]
     private \DateTimeInterface $occurredAt;
 
+    #[ORM\Column(name: 'event_updated_at', type: Types::DATETIMETZ_IMMUTABLE, nullable: true)]
+    private ?\DateTimeInterface $eventUpdatedAt = null;
+
     #[ORM\Column(name: 'resolved_at', type: Types::DATETIMETZ_IMMUTABLE, nullable: true)]
     private ?\DateTimeInterface $resolvedAt = null;
 
@@ -53,6 +59,7 @@ class IngestionFailure
         string $failureKind,
         string $failureReason,
         \DateTimeInterface $occurredAt,
+        ?\DateTimeInterface $eventUpdatedAt = null,
     ) {
         $this->id = $id;
         $this->messageId = $messageId;
@@ -61,6 +68,7 @@ class IngestionFailure
         $this->failureKind = $failureKind;
         $this->failureReason = $failureReason;
         $this->occurredAt = $occurredAt;
+        $this->eventUpdatedAt = $eventUpdatedAt;
     }
 
     public function getId(): string
@@ -96,6 +104,11 @@ class IngestionFailure
     public function getOccurredAt(): \DateTimeInterface
     {
         return $this->occurredAt;
+    }
+
+    public function getEventUpdatedAt(): ?\DateTimeInterface
+    {
+        return $this->eventUpdatedAt;
     }
 
     public function getResolvedAt(): ?\DateTimeInterface

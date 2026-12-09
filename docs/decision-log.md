@@ -3,6 +3,41 @@
 > Timestamped, dated decisions with rationale. Newest first. Each entry names: what was decided,
 > why, and **what would change it**. Consult this before reopening a settled question.
 
+## 2026-12-08 — Failure resolution compares supplier time, and Duplicate deliveries retry it
+
+**Decided.** `ingestion_failures` stores the FAILING event's supplier timestamp
+(`event_updated_at`); `markResolved()` resolves only rows with
+`event_updated_at < :updatedAt` of the successful event. The handler now runs the resolution on
+**both** `Succeeded` and `Duplicate` outcomes (Duplicate = redelivery of a success whose
+resolution step may have failed on the first delivery).
+
+**Why.** (1) The old guard-free resolution raced concurrent messages of the same hotel: an
+older success could clear a failure about NEWER data. Comparing `occurred_at` (wall clock) with
+the event's supplier timestamp was unreliable — supplier clocks lag. Storing the failing
+event's own timestamp makes the comparison supplier-time-to-supplier-time. (2) Skipping
+resolution on Duplicate meant a failed resolution was deferred until the hotel's *next* update
+— possibly never; redeliveries now retry it.
+
+**What would change it.** Suppliers whose `updated_at` is not monotonic (a success with a lower
+timestamp can never auto-resolve; manual resolution needed).
+
+## 2026-12-08 — Contract vocabulary: SupplierContractViolation / EventContractViolation; unknown supplier throws; S1 page ceiling
+
+**Decided.** (1) The two same-named classes were renamed: IngestionFeature's →
+`SupplierContractViolation` (found at the normalization point), CatalogFeature's →
+`EventContractViolation` (found by `EventContractValidator`). (2) `SupplierContract::for()`
+throws for unknown supplier codes (`'s1'|'s2'|'s3'` are listed explicitly — s3 previously rode
+the silent default). (3) S1's pull now fails loudly when the dump page's declared
+`Content-Length` exceeds the page ceiling (`PAGE_LIMIT × 256 KiB`, injectable for tests) — the
+buffered-by-design body must not be buffered when the supplier already declared it absurd.
+
+**Why.** The collision was a comprehension tax; the silent default was fail-fast-by-accident
+(the locator guarded it) instead of fail-fast-by-design; the ceiling is the only meaningful
+memory guard for a buffered page (per-line guards run after the buffer exists).
+
+**What would change it.** S1 streaming (deferred per `supplier-adapters-review.md` O1) — then
+the response-level ceiling becomes redundant with per-line guards.
+
 ## 2026-12-08 — One rejection standard: adapters classify, they never skip (P0-2)
 
 **Decided.** The three rejection paths collapsed into one rule: **a record the adapter cannot

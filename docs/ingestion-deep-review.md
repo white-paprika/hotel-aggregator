@@ -134,19 +134,16 @@ depth metric / note to `docs/healthchecks.md`.
 
 ---
 
-### P2-1 — S1 jsonl has no line-length guard; S4's 16→128 MiB window decodes-then-rejects
+### P2-1 — S1 jsonl has no line-length guard; S4's 16→128 MiB window decodes-then-rejects — **FIXED 2026-12-08**
 
-- `supplier-adapters-review.md` S2 ("jsonl line-length guard") was marked *planned, folded
-  into Phase A* — but only S4 got `MAX_LINE_BYTES` (`Supplier4JsonlAdapter.php:62`). S1
-  buffers + decodes an unbounded line before the 256 KiB contract reject fires.
-- On S4, a 100 MiB line passes the adapter guard but violates the 16 MiB contract: it is fully
-  buffered, then `json_decode`d (media-heavy JSON inflates 3-5×), then rejected — OOM tripwire
-  risk mid-pull, and the crash loop prevents cursor progress. Quarantine needs only
-  `rawBody`; the decode is wasted work.
+- (Was:) S1 buffered + decoded an unbounded line before the 256 KiB contract reject fired; S4
+  decoded the 16→128 MiB window before rejecting it.
 
-**Fix direction:** add S1's line guard; for the 16→128 MiB window, reject-to-quarantine on
-`strlen($line)` *before* `json_decode` (rawBody-only quarantine) or lower the adapter guard to
-the contract cap.
+**Applied.** Both halves closed by the unified-rejection work plus one guard: S1/S4 classify
+oversized lines BEFORE decoding (`AbstractPullAdapter::rejectIfTooLarge` — P0-2); S1 gained a
+response-level page ceiling (declared `Content-Length` > `PAGE_LIMIT × 256 KiB` → loud failure,
+injectable for tests) — the only meaningful guard for a buffered-by-design page, since per-line
+guards run after the buffer exists. S4's 128 MiB memory tripwire stays loud by design.
 
 ---
 
@@ -158,37 +155,35 @@ outage the whole catalog is re-pulled, re-written, and re-queued on **every** ru
 progress on the frontier. Loud-and-stop-after-first-failure (or abort the run) is more honest
 than warning-per-page.
 
-> **DECISION NEEDED:** abort the pull on the first cursor-persist failure (recommended — the
-> current warning-per-page burns supplier rate-limit tokens for nothing), or keep
-> log-and-continue?
+> **DECIDED 2026-12-08: abort the pull on the first cursor-persist failure** (Batch 2 — to
+> implement).
 
 ---
 
-### P2-3 — `markResolved` is more eventual than documented; Duplicate skips it
+### P2-3 — `markResolved` is more eventual than documented; Duplicate skips it — **FIXED 2026-12-08**
 
-`postProcessSucceeded()` (`NormalizedHotelEventHandler.php:125-128`) runs untransacted; if it
-throws, the redelivery arrives as **Duplicate** and the handler does nothing — the failure
-record stays "unresolved" until the hotel's *next* update, which may never come. The docblock
-admits the resolution is eventual but the mechanics make it *indefinitely* deferred for a
-hot-record failure.
+- (Was:) resolution ran only on Succeeded; a failed resolution was deferred until the hotel's
+  next update — possibly never.
 
-**Fix direction:** resolve on Duplicate too (cheap `UPDATE … WHERE resolved_at IS NULL`), or
-fold the resolution into the writer transaction.
+**Applied.** Resolution now runs on Succeeded AND Duplicate (Duplicate = redelivery retry of the
+resolution). Correctness under concurrent messages of the same hotel: the failure row stores the
+FAILING event's supplier timestamp (`event_updated_at`, migration Version20261208140000) and
+`markResolved` only clears rows with `event_updated_at < :updatedAt` — supplier time compared to
+supplier time (wall-clock `occurred_at` is not comparable). Functional test: an older success
+does NOT clear a newer failure.
 
 ---
 
-### P2-4 — Contract/docs nits
+### P2-4 — Contract/docs nits — **FIXED 2026-12-08** (except R1, listed separately)
 
-- `SupplierContract::for()` `default` arm silently applies small-record limits to an unknown
-  supplier code (`SupplierContract.php:43-50`) — the locator guards this in practice, but the
-  domain contract should throw for unknowns (fail-fast at the seam).
-- `IngestionPullCommand` help text still says `s1 | s2 | s3` (`IngestionPullCommand.php:40`) —
-  S4 missing.
+- ~~`SupplierContract::for()` silent default~~ — now throws for unknown codes; `s1|s2|s3`
+  listed explicitly (decision-log 2026-12-08).
+- ~~help text `s1 | s2 | s3`~~ — now `s1 | s2 | s3 | s4`.
+- ~~duplicate `ContractViolation` class names~~ — renamed: `SupplierContractViolation`
+  (IngestionFeature) and `EventContractViolation` (CatalogFeature).
 - Load-test readiness R1 (pull lock 3600 s TTL blocks a full hour after a crash —
-  `IngestionPullCommand::PULL_LOCK_TTL_SECONDS`) is documented but unapplied.
-- **Duplicate class names across features:** `IngestionFeature\Domain\ContractViolation` and
-  `CatalogFeature\Application\ContractViolation` — same concept, different shapes
-  (`reasonCode/message` vs `kind/reason`). Rename or unify.
+  `IngestionPullCommand::PULL_LOCK_TTL_SECONDS`) — still open, tracked in
+  `load-test-readiness-plan.md`.
 
 ---
 
@@ -273,10 +268,10 @@ fold the resolution into the writer transaction.
 | 4 | P1-2 relay claim byte budget + startup invariant | S | no |
 | 5 | P1-3 outbox purge job | S | no (pick retention period) |
 | 6 | P1-4 retry window + failed-queue observability | S | yes — window length |
-| 7 | P2-1 S1 line guard + S4 pre-decode reject | S | no |
+| 7 | ~~P2-1 S1 line guard + S4 pre-decode reject~~ **DONE** | — | — |
 | 8 | P2-2 cursor fail-fast | S | yes — abort vs continue |
-| 9 | P2-3 markResolved on Duplicate | S | no |
-| 10 | P2-4 unknown-supplier throw, help text, ContractViolation rename | S | no (pick rename) |
+| 9 | ~~P2-3 markResolved on Duplicate (+ supplier-time guard)~~ **DONE** | — | — |
+| 10 | ~~P2-4 unknown-supplier throw, help text, ContractViolation rename~~ **DONE** | — | ~~yes~~ decided: rename both |
 | 11 | P3-1 normalize() DRY, P3-3 fake library, P3-4 bounds unification | M | no |
 | 12 | P3-5 dead import / Phase-3 scaffolding cleanup or intentional keep | S | yes — keep scaffolding? |
 
@@ -290,8 +285,10 @@ fold the resolution into the writer transaction.
    corruption fails loudly.**
 3. **P1-1**: how to charge S4 sub-pages against the rate limiter — third PullShape case,
    decorator-owned sub-paging, or documented over-charging?
-4. **P1-4**: acceptable total retry window before DLQ?
-5. **P2-2**: abort the pull on first cursor-persist failure, or keep log-and-continue?
+4. ~~**P1-4**: acceptable total retry window before DLQ?~~ **Decided: ~2 min (6 retries,
+   exponential, 2 s start) — Batch 2.**
+5. ~~**P2-2**: abort the pull on first cursor-persist failure, or keep log-and-continue?~~
+   **Decided: abort — Batch 2.**
 6. **P3-5**: keep the Phase-3 scaffolding (HotelCatalog* chain) as-is, or remove until Phase 3
    actually starts?
 

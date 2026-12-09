@@ -7,6 +7,7 @@ namespace App\IngestionFeature\Infrastructure\Adapter;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\API\Service\PullPage;
 use App\IngestionFeature\Domain\Exception\InvalidRecordException;
+use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use App\IngestionFeature\Domain\RejectedRecord;
 use App\IngestionFeature\Domain\SupplierContract;
@@ -31,9 +32,16 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements Catalog
     private const SUPPLIER = 's1';
     private const PAGE_LIMIT = 1000;
 
+    /**
+     * The legit page ceiling: PAGE_LIMIT records of the S1 contract max
+     * (256 KiB) each. Injectable so tests can exercise the tripwire cheaply.
+     */
+    private const MAX_PAGE_BYTES = 1000 * 262_144;
+
     public function __construct(
         private readonly HttpClientInterface $client,
         private readonly LoggerInterface $integrationLogger,
+        private readonly int $maxPageBytes = self::MAX_PAGE_BYTES,
     ) {
     }
 
@@ -52,6 +60,23 @@ final class Supplier1JsonlAdapter extends AbstractPullAdapter implements Catalog
             $this->guardResponse($response, self::SUPPLIER, '/dump/hotels.jsonl');
 
             $nextSince = $this->firstHeader($response, 'x-next-since');
+
+            // Response-level tripwire: the body is buffered by design
+            // (explode over getContent), so the only meaningful page guard is
+            // the declared size — a page beyond the legit ceiling (PAGE_LIMIT
+            // records of max contract size) means the supplier broke its
+            // contract and must fail loudly, not be buffered.
+            $contentLength = $this->firstHeader($response, 'content-length');
+            if ($contentLength !== null && (int) $contentLength > $this->maxPageBytes) {
+                throw new SupplierPullFailedException(
+                    self::SUPPLIER,
+                    sprintf(
+                        'dump page declares %d bytes; the page ceiling is %d',
+                        (int) $contentLength,
+                        $this->maxPageBytes,
+                    ),
+                );
+            }
 
             $page = [];
             $rejected = [];
