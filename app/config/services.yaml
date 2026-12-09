@@ -16,6 +16,12 @@ services:
             - '../src/CatalogFeature/Domain/ValueObject/'
 
     # ---- Ports (hexagonal seams) -----------------------------------------
+    doctrine.metadata_cache.array:
+        class: Symfony\Component\Cache\Adapter\ArrayAdapter
+        # Referenced by doctrine.yaml when@test (metadata_cache_driver service
+        # id): per-process metadata, immune to the warmable PhpArrayAdapter
+        # staleness of non-debug kernels.
+
     App\Shared\Infrastructure\Http\JsonProblemSubscriber:
         arguments:
             $environment: '%kernel.environment%'
@@ -87,6 +93,10 @@ services:
         arguments:
             $integrationLogger: '@monolog.logger.integration'
 
+    App\IngestionFeature\Application\Command\OutboxPurgeCommand:
+        arguments:
+            $integrationLogger: '@monolog.logger.integration'
+
     App\Shared\Domain\Repository\UnitOfWorkInterface:
         alias: App\Shared\Infrastructure\Persistence\Doctrine\DoctrineUnitOfWork
 
@@ -135,6 +145,7 @@ services:
             $connectTimeoutSeconds: '%env(int:MESSENGER_CONNECT_TIMEOUT)%'
             $writeTimeoutSeconds: '%env(int:MESSENGER_WRITE_TIMEOUT)%'
             $maxMemoryBytes: '%env(int:RELAY_MAX_MEMORY_BYTES)%'
+            $maxPayloadBytes: '%env(int:RELAY_MAX_PAYLOAD_BYTES)%'
 
     App\IngestionFeature\Application\SupplierCatalogSources:
         arguments:

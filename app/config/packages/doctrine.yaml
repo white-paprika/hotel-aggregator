@@ -34,15 +34,16 @@ doctrine:
 when@test:
     doctrine:
         orm:
-            # The functional suite must see entity changes immediately. The
-            # default metadata cache (cache.app pool, filesystem, TTL 0) is
-            # populated on the first boot and never invalidated — and the
-            # container's APP_DEBUG=0 boots the kernel non-debug, where
-            # DoctrineBundle does NOT swap it for an array cache. Stale
-            # ClassMetadata then silently hides entity edits in tests (a
-            # widened unique key was invisible to the schema rebuild).
+            # The functional suite must see entity changes immediately. Under
+            # a non-debug kernel (the container sets APP_DEBUG=0) DoctrineBundle
+            # warms a PhpArrayAdapter metadata cache at compile time and never
+            # refreshes it at runtime — entity edits go stale for the lifetime
+            # of var/cache/test. A per-process ArrayAdapter (service driver)
+            # makes the suite immune regardless of the debug flag. (DoctrineBundle
+            # supports only pool/service driver types — `type: array` is invalid.)
             metadata_cache_driver:
-                type: array
+                type: service
+                id: doctrine.metadata_cache.array
 
 when@prod:
     doctrine:

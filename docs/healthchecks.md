@@ -84,6 +84,12 @@ Only one check is registered in Phase 2, deliberately:
   `messenger:stats`, which calls the transport's `getMessageCount()` — an AMQP connection — so a
   broker outage fails those containers' healthchecks directly. A `BrokerHealthCheck` becomes
   relevant only if a runtime that serves `/health` starts using the broker.
+- **The `failed` DLQ** — not a liveness probe; it's an ops check. Messages land there after the
+  ~2-minute retry window (see `messenger.yaml`), and no worker consumes it by design (an
+  auto-replaying DLQ consumer would loop poison). Recovery is manual: `messenger:failed:show`
+  to inspect, `messenger:failed:retry` after the cause is fixed. Alert on a non-zero count:
+  `php bin/console messenger:stats` in the worker container (the `failed` queue is listed when
+  non-empty).
 
 Rule of thumb: **register a probe where the dependency is used; use the container healthcheck
 where the dependency has no HTTP surface.**

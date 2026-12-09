@@ -94,43 +94,43 @@ found and fixed (metadata cache pinned to `array` in `when@test`, see decision-l
 
 ---
 
-### P1-2 — Relay claim materializes the whole batch's payloads in memory
+### P1-2 — Relay claim materializes the whole batch's payloads in memory — **FIXED 2026-12-08**
 
-- `claimLocked()` does `fetchAllAssociative()`
-  (`src/IngestionFeature/Infrastructure/Repository/DoctrineOutboxRepository.php:97-114`):
-  batch × payload = **200 × 1 MiB = 200 MiB peak**, while `RELAY_MAX_MEMORY_BYTES` (64 MiB) is
-  the recycle threshold and PHP's tripwire is 256 MiB. The recycle check only runs *between*
-  drains (`IngestionRelayCommand.php:73`), so a worst-case batch can't be interrupted by it —
-  the config coupling is latent, not enforced.
+- (Was:) batch × payload = 200 × 1 MiB = 200 MiB worst-case claim peak, while the recycle
+  check only runs BETWEEN drains — the config coupling was latent, not enforced.
 
-**Fix direction:** per-claim payload byte budget (stop claiming once cumulative payload
-exceeds a bound), or stream payloads row-by-row; assert the invariant at startup like the
-lease guard does.
-
----
-
-### P1-3 — Outbox has no retention: `published_at` rows are never purged
-
-Nothing deletes published rows. At S1's "millions of hotels" persona the outbox grows
-unboundedly (payload TEXT, multi-KiB each). A purge job/period (delete published rows older
-than N days) is missing entirely; it also keeps the `idx_outbox_pending` partial index lean.
+**Applied.** A startup `guardMemoryInvariant` in `IngestionRelayCommand` (mirroring the lease
+guard) fails loudly when `RELAY_BATCH_SIZE × RELAY_MAX_PAYLOAD_BYTES` exceeds the 192 MiB claim
+budget (75% of the 256 MiB tripwire) — the same env vars feed the payload decoder, so the check
+cannot drift. `RELAY_BATCH_SIZE` lowered 200 → 100 in compose/.env/.env.test so the current
+config satisfies the invariant. (A byte-bounded SQL claim was considered and rejected — the
+window-function approach fights `SKIP LOCKED`; the invariant + tuning is the honest fix at this
+scale.)
 
 ---
 
-### P1-4 — The `failed` DLQ is a dead end: 3 retries ≈ 7 s, unconsumed, unmonitored
+### P1-3 — Outbox has no retention: `published_at` rows are never purged — **FIXED 2026-12-08**
 
-- Retry strategy: 3 retries, 1 s → ×2 → max 60 s = **total window ~7 s**
-  (`config/packages/messenger.yaml`). A 10-second DB restart dumps the entire backlog into the
-  RabbitMQ `failed` queue; no worker consumes it, no health check watches it, recovery is
-  manual `messenger:failed:*`.
+**Applied.** `OutboxPurge` (application service) + `ingestion:outbox-purge` command
+(`--older-than-days` default 7, `--batch-size` default 5000, `--dry-run`): deletes published
+rows older than the window, never touches pending/leased rows. Decision: 7-day retention.
+Deletion is KEYSET-BATCHED (a single DELETE of millions of rows was rejected: one giant
+transaction = WAL/lock churn + vacuum spike + contention with the relay's claims): each batch
+selects a bounded slice of the `(published_at, id)` order — supported by the partial composite
+index `idx_outbox_published_at` (migration Version20261208150000) — deletes it auto-committed,
+and resumes AFTER the last deleted tuple, so the sweep is linear in the eligible rows.
+Functional tests cover the old/fresh/pending split and a multi-batch walk (injectable batch
+size). Schedule it externally (cron).
 
-**Fix direction:** lengthen the window (the handler is idempotent, so longer retries are
-free — e.g. `delay: 1000, max_retries: 6`, or exponential to minutes) and add a failed-queue
-depth metric / note to `docs/healthchecks.md`.
+---
 
-> **DECISION NEEDED:** what total retry window is acceptable for Stage B (DB-only, idempotent)?
-> Propose: ride out a 10-minute DB outage before DLQ (e.g. 6 retries × exponential up to
-> 60 s ≈ 2+ min, or a fixed 5-minute window).
+### P1-4 — The `failed` DLQ is a dead end: 3 retries ≈ 7 s, unconsumed, unmonitored — **FIXED 2026-12-08** (retry window; observability documented)
+
+**Applied.** Retry strategy now 6 retries, 2 s start, ×2 multiplier, 60 s cap ≈ **2 min total
+window** (decision: ~2 min — the handler is idempotent, so long retries are free; a short DB
+blip must not dump the backlog into `failed`). The `failed` queue remains manual
+(`messenger:failed:*`) — documented in `docs/healthchecks.md` as an ops check; no consumer is
+added (a DLQ consumer that auto-replays would turn poison into a loop).
 
 ---
 
@@ -147,16 +147,14 @@ guards run after the buffer exists. S4's 128 MiB memory tripwire stays loud by d
 
 ---
 
-### P2-2 — Cursor-persist failure → infinite rework with no fail-fast
+### P2-2 — Cursor-persist failure → infinite rework with no fail-fast — **FIXED 2026-12-08**
 
-`persistCursor()` swallows Redis failures with a warning
-(`IngestSupplier.php:149-164`) and the pull keeps committing every page — under a Redis
-outage the whole catalog is re-pulled, re-written, and re-queued on **every** run with zero
-progress on the frontier. Loud-and-stop-after-first-failure (or abort the run) is more honest
-than warning-per-page.
+- (Was:) `persistCursor()` swallowed Redis failures with a warning and the pull kept
+  committing every page — infinite rework under an outage.
 
-> **DECIDED 2026-12-08: abort the pull on the first cursor-persist failure** (Batch 2 — to
-> implement).
+**Applied (decision: abort).** A cursor-persist failure now logs an error and throws
+`SupplierPullFailedException` — the pull aborts, the command exits non-zero, the next window
+retries from the old cursor. Unit test: a throwing cursor store aborts the pull.
 
 ---
 
@@ -265,11 +263,11 @@ does NOT clear a newer failure.
 | 1 | ~~P0-1 quarantine idempotent insert (+ functional retry test)~~ **DONE** | — | ~~yes~~ decided: widened key |
 | 2 | ~~P0-2 rejection-path standard + narrow catches~~ **DONE** | — | ~~yes~~ decided: unified classification |
 | 3 | P1-1 PullShape model for S4 + trailing-token accuracy | S-M | yes — (a)/(b)/(c) |
-| 4 | P1-2 relay claim byte budget + startup invariant | S | no |
-| 5 | P1-3 outbox purge job | S | no (pick retention period) |
-| 6 | P1-4 retry window + failed-queue observability | S | yes — window length |
+| 4 | ~~P1-2 relay claim memory invariant~~ **DONE** | — | — |
+| 5 | ~~P1-3 outbox purge job~~ **DONE** | — | ~~yes~~ decided: 7 days |
+| 6 | ~~P1-4 retry window + failed-queue observability~~ **DONE** | — | ~~yes~~ decided: ~2 min |
 | 7 | ~~P2-1 S1 line guard + S4 pre-decode reject~~ **DONE** | — | — |
-| 8 | P2-2 cursor fail-fast | S | yes — abort vs continue |
+| 8 | ~~P2-2 cursor fail-fast~~ **DONE** | — | ~~yes~~ decided: abort |
 | 9 | ~~P2-3 markResolved on Duplicate (+ supplier-time guard)~~ **DONE** | — | — |
 | 10 | ~~P2-4 unknown-supplier throw, help text, ContractViolation rename~~ **DONE** | — | ~~yes~~ decided: rename both |
 | 11 | P3-1 normalize() DRY, P3-3 fake library, P3-4 bounds unification | M | no |
@@ -285,10 +283,10 @@ does NOT clear a newer failure.
    corruption fails loudly.**
 3. **P1-1**: how to charge S4 sub-pages against the rate limiter — third PullShape case,
    decorator-owned sub-paging, or documented over-charging?
-4. ~~**P1-4**: acceptable total retry window before DLQ?~~ **Decided: ~2 min (6 retries,
-   exponential, 2 s start) — Batch 2.**
+4. ~~**P1-4**: acceptable total retry window before DLQ?~~ **Decided & implemented: ~2 min
+   (6 retries, exponential, 2 s start).**
 5. ~~**P2-2**: abort the pull on first cursor-persist failure, or keep log-and-continue?~~
-   **Decided: abort — Batch 2.**
+   **Decided & implemented: abort.**
 6. **P3-5**: keep the Phase-3 scaffolding (HotelCatalog* chain) as-is, or remove until Phase 3
    actually starts?
 

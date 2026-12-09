@@ -3,6 +3,43 @@
 > Timestamped, dated decisions with rationale. Newest first. Each entry names: what was decided,
 > why, and **what would change it**. Consult this before reopening a settled question.
 
+## 2026-12-08 — Pull aborts when the cursor cannot be persisted (P2-2)
+
+**Decided.** `IngestSupplier::persistCursor()` no longer swallows Redis failures: it logs an
+error and throws `SupplierPullFailedException`, so the pull command exits non-zero and the next
+window retries from the old cursor.
+
+**Why.** Log-and-continue meant the entire catalog was re-pulled, re-written and re-queued on
+every run for zero frontier progress while burning supplier rate-limit tokens — an outage made
+the pipeline do maximal work for minimal signal. Fail-fast is honest and the retry is free
+(idempotent pages).
+
+**What would change it.** A cursor store with degraded-but-working semantics (e.g. eventual
+persistence where a warning is acceptable) — not the case for Redis.
+
+## 2026-12-08 — Ops hardening batch: ~2 min retry window, 7-day outbox retention, relay claim memory invariant
+
+**Decided.** (1) Messenger retries: 6 retries, 2 s start, ×2, 60 s cap ≈ **2 min total window**
+before the `failed` DLQ. (2) `ingestion:outbox-purge` with a **7-day** default retention for
+published rows, deleted in **keyset batches** (default 5000, auto-committed per batch) over the
+partial composite index `idx_outbox_published_at (published_at, id)`. (3) A relay startup
+guard: `RELAY_BATCH_SIZE × RELAY_MAX_PAYLOAD_BYTES` must stay under a **192 MiB** claim budget
+(75% of the PHP tripwire); batch size lowered 200 → 100.
+
+**Why.** (1) The handler is idempotent, so long retries are free — a short DB blip must not dump
+the whole backlog into `failed` (the old ~7 s window did exactly that). (2) The outbox is a
+transport staging area, not an audit store; published rows grow unboundedly otherwise — and a
+single multi-million-row DELETE was rejected (one giant transaction: WAL/lock churn, vacuum
+spike, contention with the relay's claims); the batched keyset sweep is linear and each
+transaction stays short. (3) The claim materializes every payload at once and the recycle check
+runs only BETWEEN drains — the footprint must fit memory by construction, and the guard reads
+the same env vars as the payload decoder, so it cannot drift.
+
+**What would change it.** (1) A broker whose redelivery costs real supplier side-effects
+(retries would no longer be free). (2) An audit requirement for published rows. (3) Streamed
+claiming (per-row fetch) — then the batch-size invariant becomes a throughput knob, not a memory
+contract.
+
 ## 2026-12-08 — Failure resolution compares supplier time, and Duplicate deliveries retry it
 
 **Decided.** `ingestion_failures` stores the FAILING event's supplier timestamp
@@ -86,19 +123,22 @@ colliding cross-supplier.
 **What would change it.** A need to dedupe quarantine globally by content (cross-supplier
 dedupe) — flip the key back, but then `record()` must still be conflict-tolerant.
 
-## 2026-12-08 — Test env: Doctrine metadata cache pinned to array (stale-metadata trap fixed)
+## 2026-12-08 — Test env: Doctrine metadata cache pinned to a per-process ArrayAdapter (stale-metadata trap fixed)
 
-**Decided.** `when@test` sets `doctrine.orm.metadata_cache_driver: type: array`.
+**Decided.** `when@test` sets `doctrine.orm.metadata_cache_driver` to a SERVICE driver
+(`doctrine.metadata_cache.array`, a plain `ArrayAdapter` defined in services.yaml).
 
 **Why.** The container image sets `APP_DEBUG=0`, so `KernelTestCase::bootKernel()` boots
-NON-debug — where DoctrineBundle keeps the default filesystem metadata cache
-(`var/cache/test/doctrine/orm/default_metadata.php`, TTL 0, populated on first boot). Entity
-edits then never reach the functional suite's schema rebuild: the widened quarantine key was
-invisible to the tests until the stale cache file was removed. Pinning the test env to an array
-cache makes the suite immune regardless of the debug flag.
+NON-debug — where DoctrineBundle warms a `PhpArrayAdapter` metadata cache at compile time
+(`var/cache/test/doctrine/orm/default_metadata.php`) and never refreshes it at runtime: entity
+edits then never reach the functional suite's schema rebuild (the widened quarantine key was
+invisible to the tests until the stale file was deleted). The service driver bypasses the
+debug-dependent warmable adapter entirely — metadata is per-process and always fresh.
+(Correction: a first attempt used `type: array`, which this DoctrineBundle version rejects at
+compile time — only `pool`/`service` driver types are supported.)
 
-**What would change it.** A test run whose runtime cost of metadata loading matters (it does
-not at this scale).
+**What would change it.** A test run whose metadata-loading cost matters (it does not at this
+scale), or a DoctrineBundle version that refreshes the warmable adapter on source changes.
 
 ## 2026-12-08 — `linkToCanonical` is UPDATE-only: the pull is the only inserter of `supplier_hotel_links`
 

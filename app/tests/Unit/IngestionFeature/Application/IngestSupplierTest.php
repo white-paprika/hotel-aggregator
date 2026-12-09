@@ -301,6 +301,60 @@ final class IngestSupplierTest extends TestCase
         self::assertSame('stored-cursor', $source->receivedCursor);
     }
 
+    public function testACursorPersistFailureAbortsThePull(): void
+    {
+        $source = new class implements CatalogSourceInterface {
+            public function pullShape(): PullShape
+            {
+                return PullShape::PerPage;
+            }
+
+            public function pull(?string $cursor = null): \Generator
+            {
+                yield new PullPage([
+                    new NormalizedHotel(
+                        supplierCode: 's1',
+                        supplierHotelId: 'S1-H-000001',
+                        name: 'Hotel',
+                        city: 'Moscow',
+                        address: null,
+                        latitude: '55.7',
+                        longitude: '37.6',
+                        starRating: 4,
+                        description: null,
+                        checkInTime: null,
+                        checkOutTime: null,
+                        photos: [],
+                        amenities: [],
+                        rooms: [],
+                        updatedAt: new \DateTimeImmutable('2026-01-01T00:10:03Z'),
+                        rawPayload: ['name' => 'Hotel'],
+                        rawBody: '{"name":"Hotel"}',
+                    ),
+                ], 'cursor-1');
+            }
+        };
+
+        $failingStore = new class implements SupplierPullCursorStoreInterface {
+            public function get(string $supplierCode): ?string
+            {
+                return null;
+            }
+
+            public function set(string $supplierCode, string $cursor): void
+            {
+                throw new \RuntimeException('redis down');
+            }
+        };
+
+        $ingest = $this->ingest($this->unitOfWork(), $this->links(), $this->outbox(), $failingStore, $this->quarantine(), $this->counter());
+
+        $this->expectException(\App\IngestionFeature\Domain\Exception\SupplierPullFailedException::class);
+        $this->expectExceptionMessage('cursor could not be persisted');
+
+        $ingest->ingest('s1', $source);
+    }
+
     public function testHugeRecordIsTieredWriteAheadWithARef(): void
     {
         $events = [];

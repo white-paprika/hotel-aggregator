@@ -15,9 +15,12 @@ framework:
             ingestion:
                 dsn: '%env(MESSENGER_TRANSPORT_DSN)%'
                 serializer: 'App\Shared\Infrastructure\Messenger\PoisonTolerantSerializer'
+                # ~2 min total window (2+4+8+16+32+60s) before the failed DLQ:
+                # the handler is idempotent, so long retries are free — a
+                # short DB blip must not dump the backlog into `failed`.
                 retry_strategy:
-                    max_retries: 3
-                    delay: 1000
+                    max_retries: 6
+                    delay: 2000
                     multiplier: 2
                     max_delay: 60000
             failed: '%env(FAILED_TRANSPORT_DSN)%'

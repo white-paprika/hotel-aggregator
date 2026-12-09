@@ -34,6 +34,14 @@ final class IngestionRelayCommand extends Command
 
     private const IDLE_MICROSECONDS = 1_000_000;
 
+    /**
+     * The worst-case claim footprint (batch × payload) must stay below 75%
+     * of the PHP memory tripwire (256 MiB in the image): the claim
+     * materializes every payload at once and the recycle check only runs
+     * BETWEEN drains, so an over-budget batch cannot be interrupted by it.
+     */
+    private const MAX_CLAIM_BYTES = 192 * 1024 * 1024;
+
     private bool $shouldStop = false;
 
     public function __construct(
@@ -44,6 +52,7 @@ final class IngestionRelayCommand extends Command
         private readonly int $connectTimeoutSeconds,
         private readonly int $writeTimeoutSeconds,
         private readonly int $maxMemoryBytes,
+        private readonly int $maxPayloadBytes,
     ) {
         parent::__construct();
     }
@@ -57,6 +66,7 @@ final class IngestionRelayCommand extends Command
         pcntl_signal(SIGTERM, fn () => $this->shouldStop = true);
 
         $this->guardLeaseInvariant($output);
+        $this->guardMemoryInvariant($output);
 
         $output->writeln(self::STARTED_MARKER, OutputInterface::VERBOSITY_VERBOSE);
 
@@ -108,6 +118,29 @@ final class IngestionRelayCommand extends Command
                 (int) $this->renewalIntervalSeconds,
                 $sendWorstCaseSeconds,
                 $this->claimExpirySeconds,
+            ));
+        }
+    }
+
+    /**
+     * The claim footprint must stay below the claim budget: the claim
+     * materializes every payload at once (fetchAllAssociative) and the
+     * recycle check only runs BETWEEN drains — a worst-case batch must fit
+     * memory by construction, not by luck. The SAME env vars feed the
+     * payload decoder's guard, so this check can never drift from the real
+     * per-row limit.
+     */
+    private function guardMemoryInvariant(OutputInterface $output): void
+    {
+        $worstClaim = $this->batchSize * $this->maxPayloadBytes;
+
+        if ($worstClaim > self::MAX_CLAIM_BYTES) {
+            $output->writeln(sprintf(
+                '<error>Relay memory invariant violated: batch_size (%d) x max_payload_bytes (%d) = %d bytes exceeds the %d-byte claim budget. A worst-case claim can trip the PHP memory limit mid-drain.</error>',
+                $this->batchSize,
+                $this->maxPayloadBytes,
+                $worstClaim,
+                self::MAX_CLAIM_BYTES,
             ));
         }
     }

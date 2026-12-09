@@ -10,6 +10,7 @@ use App\CatalogFeature\Domain\Repository\SupplierHotelLinkRepositoryInterface;
 use App\CatalogFeature\Domain\Repository\SupplierHotelLinkSnapshot;
 use App\IngestionFeature\API\Service\CatalogSourceInterface;
 use App\IngestionFeature\Domain\ContractValidator;
+use App\IngestionFeature\Domain\Exception\SupplierPullFailedException;
 use App\IngestionFeature\Domain\NormalizedHotel;
 use App\IngestionFeature\Domain\QuarantinedRecord;
 use App\IngestionFeature\Domain\RejectionReason;
@@ -179,10 +180,16 @@ final class IngestSupplier
 
     /**
      * The frontier advances only AFTER the page is durably written — a crash
-     * or a Redis failure keeps the old cursor and the next run re-fetches the
-     * page (idempotent). A null nextCursor (final page / S2) is never
-     * persisted: the stored cursor stays at the last real frontier, so the
-     * next run fetches rows updated after it.
+     * keeps the old cursor and the next run re-fetches the page (idempotent).
+     * A null nextCursor (final page / S2) is never persisted: the stored
+     * cursor stays at the last real frontier, so the next run fetches rows
+     * updated after it.
+     *
+     * A persist failure ABORTS the pull: continuing would re-pull and
+     * re-commit every page on the next run for zero progress while burning
+     * supplier rate-limit tokens — fail fast and let the next window retry.
+     *
+     * @throws SupplierPullFailedException
      */
     private function persistCursor(string $supplierCode, ?string $nextCursor): void
     {
@@ -193,11 +200,16 @@ final class IngestSupplier
         try {
             $this->cursorStore->set($supplierCode, $nextCursor);
         } catch (\Throwable $e) {
-            $this->integrationLogger->warning('Pull cursor could not be persisted; next run re-fetches the page', [
+            $this->integrationLogger->error('Pull cursor could not be persisted; aborting the pull', [
                 'supplier_id' => $supplierCode,
                 'outcome' => 'cursor_not_persisted',
                 'reason' => $e->getMessage(),
             ]);
+
+            throw new SupplierPullFailedException(
+                $supplierCode,
+                sprintf('the pull cursor could not be persisted (%s); aborting so the next window can retry', $e->getMessage()),
+            );
         }
     }
 

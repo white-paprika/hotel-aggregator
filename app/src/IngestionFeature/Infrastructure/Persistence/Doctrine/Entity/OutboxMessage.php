@@ -13,6 +13,7 @@ use Doctrine\ORM\Mapping as ORM;
  */
 #[ORM\Entity]
 #[ORM\Table(name: 'outbox_messages')]
+#[ORM\Index(name: 'idx_outbox_published_at', columns: ['published_at', 'id'], options: ['where' => 'published_at IS NOT NULL'])]
 class OutboxMessage
 {
     #[ORM\Id]
