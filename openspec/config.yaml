@@ -1,0 +1,56 @@
+schema: spec-driven
+
+# Project context (optional)
+context: |
+  **Hotel booking aggregator** — an educational pet project demonstrating distributed-systems
+  patterns. One private monorepo: four hand-rolled PHP supplier simulators (treated as third
+  parties) + one Symfony 7.4 modular monolith in `app/` that unifies them behind a canonical model.
+
+  **Stack (app/):** PHP 8.5 (the Docker images are the source of truth — `XMLReader::fromStream()`
+  requires 8.5), Symfony 7.4, FrankenPHP, PostgreSQL, Redis (predis), RabbitMQ (AMQP), MinIO
+  (async-aws/simple-s3), zstd. `declare(strict_types=1)` everywhere.
+
+  **One codebase, three runtimes (compose):** `aggregator` (FrankenPHP web, APP_ROLE=web),
+  `aggregator-worker` (`messenger:consume ingestion`, APP_ROLE=worker), `supplier-ingestion`
+  (resident `ingestion:relay`, APP_ROLE=relay). All share `app-db`; a per-service DB split is an
+  open proposal, not implemented (`docs/tmp/rabbitmq-and-db-split-plan.md`).
+
+  **Architecture:** DDD + Hexagonal + Clean per feature module (currently `CatalogFeature`,
+  `IngestionFeature`; `BookingFeature` lands with Phase 5). Each feature has `API` (ports) /
+  `Application` / `Domain` (zero framework deps) / `Infrastructure`; Doctrine entities live in
+  `Infrastructure/Persistence/Doctrine/Entity`. The gateway is planned as in-process ports
+  (`SupplierClient` / `CancellationClient`), not a separate service.
+
+  **Supplier boundary:** the sims are third parties with their own Postgres/Redis — the app
+  services must talk to them over HTTP only, never touch their state directly. The supplier
+  contracts in `docs/suppliers.md` are the source of truth for integration behavior.
+
+  **Conventions:** money = decimal strings (`"8500.00"`), currency RUB; instants = ISO-8601 UTC;
+  dates YYYY-MM-DD. Deterministic-first: matching is deterministic in v1 (no fuzzy on the hot
+  path). The "bookable unit" is a canonical, aggregator-minted offer.
+
+  **Current state:** Phase 1 (skeleton), Phase 2 (ingestion + canonical), Phase B (S4 + tiered
+  blobs) and the pull/relay hardening are DONE. Next milestone: Phase 3 — search + cache + SQL.
+  Booking SAGA is Phase 5.
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing
