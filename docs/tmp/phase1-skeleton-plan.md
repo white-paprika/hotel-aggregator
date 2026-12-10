@@ -1,8 +1,8 @@
 # Phase 1 — Skeleton: Symfony 7.4 modular monolith (DDD + Hexagonal + Clean)
 
-> Status: proposed — written for review before implementation.
-> Supersedes the "hand-rolled router" skeleton sketched in `build-plan.md` Phase 1.
-> The three supplier sims are untouched by this phase.
+> Status: **implemented** — Phase 1 shipped and verified; archived plan moved to `docs/tmp/` on 2026-12-10. Written originally for review before implementation.
+> Supersedes the "hand-rolled router" skeleton sketched in `../build-plan.md` Phase 1.
+> The supplier sims were untouched by this phase.
 
 ## 1. Decisions (locked)
 

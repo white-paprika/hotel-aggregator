@@ -23,7 +23,7 @@ Config: `RELAY_BATCH_SIZE=200`, `RELAY_CLAIM_EXPIRY_SECONDS=30`,
 `renewal_interval + send worst case ≥ claim_expiry` — the lease gap must never reach the expiry.
 (The expiry was shortened to 30s once multiple relay processes were planned: renewal keeps
 mid-batch overlap impossible, so the expiry can serve crash recovery alone — see
-`docs/relay-critical-review.md`, scaling section.)
+`docs/tmp/relay-critical-review.md`, scaling section.)
 
 ## 2. Why "publishing inside the transaction" was worth discussing
 
@@ -180,7 +180,7 @@ but unmarked gets re-sent too (duplicate, absorbed). The sweep's timeout bounds 
 For "millions of outbox rows" the relay is NOT the bottleneck:
 
 - **Pull-side backfill** WAS the real write bottleneck and is now batched (see
-  `docs/pull-optimization-plan.md`): one transaction per PAGE with multi-row `upsertRawMany` +
+  `docs/tmp/pull-optimization-plan.md`): one transaction per PAGE with multi-row `upsertRawMany` +
   `appendMany` — commits dropped ~1000×, statements to 2 per page. The **pull cursor is
   persisted per page in Redis** (set after the page transaction), so throttled paginated pulls
   resume where they stopped — slow-cadence suppliers now converge one page per window. Remaining

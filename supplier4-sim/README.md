@@ -8,7 +8,7 @@ in minio with a ref row.
 
 This sim is **ingestion-only** for Phase B: the jsonl dump, the failure
 injection admin, and nothing else. Booking/offers endpoints are a documented
-follow-up (see `docs/raw-payload-policy-and-tiering-plan.md`).
+follow-up (see `docs/tmp/raw-payload-policy-and-tiering-plan.md`).
 
 ## Endpoints
 

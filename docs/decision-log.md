@@ -72,7 +72,7 @@ buffered-by-design body must not be buffered when the supplier already declared 
 (the locator guarded it) instead of fail-fast-by-design; the ceiling is the only meaningful
 memory guard for a buffered page (per-line guards run after the buffer exists).
 
-**What would change it.** S1 streaming (deferred per `supplier-adapters-review.md` O1) — then
+**What would change it.** S1 streaming (deferred per `docs/tmp/supplier-adapters-review.md` O1) — then
 the response-level ceiling becomes redundant with per-line guards.
 
 ## 2026-12-08 — One rejection standard: adapters classify, they never skip (P0-2)
@@ -115,7 +115,7 @@ policy would precede this sink, not replace it.
 **Why.** The pull quarantines BEFORE the page transaction (durability-first), so any page-tx
 retry re-encounters the same violating record and re-quarantined it — with the old key that was
 a unique violation that crashed the pull at the same record on every retry: the supplier became
-permanently un-pullable (P0-1 of `docs/ingestion-deep-review.md`). The widened key keeps
+permanently un-pullable (P0-1 of `docs/tmp/ingestion-deep-review.md`). The widened key keeps
 re-quarantine a no-op, lets a changed-but-still-violating body record a new row (history per
 record version), and lets a byte-identical body from ANOTHER supplier keep its own row instead of
 colliding cross-supplier.
@@ -427,7 +427,7 @@ truncated — neither the raw snapshot nor the normalized event fields. Two mech
    size_bytes, sha256}` on the link row. Write-ahead (blob PUT first — idempotent by
    hash), orphan GC job, lazy read — the hot path never touches blobs.
 
-Full step-by-step plan: `docs/raw-payload-policy-and-tiering-plan.md`.
+Full step-by-step plan: `docs/tmp/raw-payload-policy-and-tiering-plan.md`.
 
 **Why.** The stopgap was honest about losing data but silent truncation (or its marker
 equivalent) is never acceptable in production: plausible-but-corrupt data is worse than
@@ -453,12 +453,12 @@ JSON — useless to every consumer — so the marker keeps the column valid and 
 no-data-loss policy before any real supplier connects: (a) tiered storage (full snapshot
 into a separate table/object store for oversized rows), (b) reject-and-refetch semantics
 with a reconciliation path, or (c) per-supplier field allowlists so snapshots never exceed
-the cap. See `docs/supplier-adapters-review.md` §Open question.
+the cap. See `docs/tmp/supplier-adapters-review.md` §Open question.
 → **Superseded by the 2026-11-30 policy entry above** (contract + quarantine + tiering).
 
 ## 2026-11-30 — Supplier adapters review applied (R1–R4, S1 stopgap)
 
-**Decided.** Applied the readability findings from `docs/supplier-adapters-review.md`:
+**Decided.** Applied the readability findings from `docs/tmp/supplier-adapters-review.md`:
 `CatalogSourceInterface` imported (all adapters), `parseUpdatedAt` hoisted to
 `AbstractPullAdapter`, S1's `nextOverlap()` extracted, `firstHeader()` helper added.
 S1's rawPayload cap landed as the stopgap above; S2 (line-length guard) and O1 (streamed
@@ -575,7 +575,7 @@ granularity proves too chatty (it isn't — one SET per page).
 
 **Problem (owner-driven, highload).** The pull ran one DB transaction per hotel (link upsert +
 outbox append) — M transactions / 2M statements / M commits for M hotels; the dominant DB cost
-of the pipeline. Full rationale/tradeoffs: `docs/pull-optimization-plan.md`.
+of the pipeline. Full rationale/tradeoffs: `docs/tmp/pull-optimization-plan.md`.
 
 **Decided (owner answers baked in).** Page-level transactions + multi-row statements:
 
@@ -599,7 +599,7 @@ pages ever outgrow Postgres's comfortable statement size.
 
 ## 2026-11-29T10:27Z — Relay second-pass hardening: self-recycling memory limit, payload size cap, reclaimed metric
 
-**Problem (second deep review — see `docs/relay-critical-review.md` "Second pass").** Three gaps
+**Problem (second deep review — see `docs/tmp/relay-critical-review.md` "Second pass").** Three gaps
 survived the earlier fixes: the relay process had no leak-recycling limit (the consumer had
 `--memory-limit`, the relay would crash at the 128M ini instead of recycling); one fat outbox
 row could OOM the relay (DB data is trusted, not just pull-capped data); lease-expiry duplicate
@@ -626,7 +626,7 @@ integrity check and idle-wake notification remain documented follow-ups.
 
 ## 2026-11-28T09:40Z — Relay review closure: counters (F2) + cooperative stop (F4); F5 applied; F6 elaborated
 
-**Decided (closing the findings of `docs/relay-critical-review.md`):**
+**Decided (closing the findings of `docs/tmp/relay-critical-review.md`):**
 
 - **F2 counters**: `OutboxRelay` injects the existing `CounterInterface` and emits
   `ingestion.relay.published` (delta = sent), `.dropped`, `.failed` per drain — zero-delta
@@ -701,7 +701,7 @@ crash recovery and mutual exclusion want opposite expiries.
   `(created_at) WHERE published_at IS NULL AND claimed_at IS NULL` (FIFO, never-claimed) and
   `(claimed_at) WHERE published_at IS NULL AND claimed_at IS NOT NULL` (oldest leases first).
   The old `idx_outbox_pending` was dropped (superseded; its only consumer was the claim).
-  Interview-grade mechanics documented in `docs/relay-critical-review.md` (scaling section).
+  Interview-grade mechanics documented in `docs/tmp/relay-critical-review.md` (scaling section).
 - **Expiry 60s → 30s**: safe because renewal prevents mid-batch overlap; the shorter expiry is
   pure crash-recovery speed (peers reclaim a dead relay's backlog within 30s). Guard still
   passes: worst gap 14s < 30s.
@@ -720,7 +720,7 @@ same renewal primitive transfers there.
 **Problem (owner-driven).** The relay ran claim → broker sends → mark inside ONE DB transaction:
 duration = batch × broker RTT, a hung broker held outbox row locks, and the "atomicity" was fake
 (the publish can't roll back). Analysis + options live in
-`docs/outbox-relay-publish-ordering.md`.
+`docs/tmp/outbox-relay-publish-ordering.md`.
 
 **Decided — Option B + lease renewal:**
 
@@ -757,7 +757,7 @@ one DB transaction: transaction duration = batch × broker RTT, a hung broker ho
 locks, and the transaction is only DB-atomic (the publish can't be rolled back).
 
 **Decided — keep A, document the alternatives.** Full analysis in
-`docs/outbox-relay-publish-ordering.md`: A (current) vs B (publish outside, mark inside, with a
+`docs/tmp/outbox-relay-publish-ordering.md`: A (current) vs B (publish outside, mark inside, with a
 claimed_at reclaim sweep) vs C (batch in-tx) vs D (broker-side dedupe). A wins on
 complexity-for-value: one relay, moderate load, and the at-least-once duplicates it produces are
 already absorbed by the inbox gate; B adds real machinery (visibility timeout + sweep) for a
@@ -908,7 +908,7 @@ writer gains outcomes the handler must act on for duplicates too.
 ## 2026-11-25T04:51Z — Critical review of the write path: fixes A1/A2/B1/B2/B3/B4/C1/C2/C4/D1/D2
 
 Owner asked for a critical review of `NormalizedHotelEventHandler` + `CanonicalHotelWriter`. Full
-table in `phase2-review.md` §16. Decisions, newest first:
+table in `docs/tmp/phase2-review.md` §16. Decisions, newest first:
 
 - **D2 — strict missing link**: a `NormalizedHotelEvent` without a preceding pull (no link row) is
   now **terminal** (`MissingLink`) instead of silently onboarding a link with an empty
@@ -924,7 +924,7 @@ table in `phase2-review.md` §16. Decisions, newest first:
 - **C1 — failure lifecycle**: `resolved_at` + `markResolved()` on every successful write (same
   transaction). Scope decision: auto-resolve only — no console command (SQL listing documented).
 - **C2 — `failed` may hold terminal messages**: accepted as deliberate (the message is not done
-  until its failure record is durable); runbook in `phase2-review.md` §8.1 — replay is safe and
+  until its failure record is durable); runbook in `docs/tmp/phase2-review.md` §8.1 — replay is safe and
   idempotent. Rejected: Envelope/RedeliveryStamp logging (churn not worth it yet).
 - **C4 — payload caps at the pull**: `IngestSupplier` caps description (10k) and photos (20, URL
   ≤ 2048) with `payload_capped` warnings — the outbox/AMQP never carries oversized messages.
@@ -1030,7 +1030,7 @@ of one method, not reusable knowledge; the two write branches sat at different a
    - **R4 classify before catching** — terminal vs transient decided by the class thrown.
    Documented with their production names (Bernhardt's functional core/imperative shell, Alexis
    King's parse-don't-validate, Khorikov, Fowler's Unit of Work, outbox/inbox) in
-   `phase2-review.md` §15 "Domain-write discipline". The code cites R1–R4 instead of phase prose.
+   `docs/tmp/phase2-review.md` §15 "Domain-write discipline". The code cites R1–R4 instead of phase prose.
 2. **Symmetry for the write branches:** the onboard path became a private domain-named
    `onboard()` operation (insert + attachCanonical composed in Application), so both branches read
    as one operation each — `upsertLww` (existing) vs `onboard` (new). The invariant "a new golden
@@ -1085,7 +1085,9 @@ id-only) — the id-only alternative would leak supplier vocabulary into the con
 unrecoverable domain errors going to `ingestion_failures` (not the Messenger `failed` queue).
 The full Q&A (all 8 questions, incl. jitter/graceful-shutdown/dedupe/inbox) and a table of the
 three ingestion processes (`ingestion:pull` one-shot vs `ingestion:relay` resident vs
-`messenger:consume` resident — who triggers whom) are recorded in `owner-plan.md` for rereading.
+`messenger:consume` resident — who triggers whom) were recorded in the owner-plan doc, deleted in
+the 2026-12-10 docs/ reorganization (its validation verdict lives in the two entries below); the
+three-process table is now covered by `AGENTS.md` §6 and the runtime guide §6.
 
 **What would change it.** Nothing this session — terminal positions for #1/#2. The id-only-event
 alternative and full-jitter remain open only as future production options.
@@ -1138,7 +1140,7 @@ ever returns, e.g. the test env choosing it for broker-free runs.)
 
 ## 2026-11-22T15:16Z — Variant B implemented: RabbitMQ on the shared DB (broker swap)
 
-**Decided.** Implemented `rabbitmq-and-db-split-plan.md` §9 (Variant B): RabbitMQ transport on the
+**Decided.** Implemented `docs/tmp/rabbitmq-and-db-split-plan.md` §9 (Variant B): RabbitMQ transport on the
 **shared** `app-db`. Verified live end-to-end (pull → raw+outbox atomic → relay → `canonical` queue
 → worker → canonical; 100/100 published; poison body → `poisoned_messages`, worker stays up).
 
@@ -1163,7 +1165,7 @@ consumer move is already done).
 
 ## 2026-11-22T14:50Z — Broker swap and DB split are orthogonal; Variant B (RabbitMQ on the shared DB) tabled as the cheaper first step
 
-**Context.** Clarifying `rabbitmq-and-db-split-plan.md`: the broker change (Doctrine→RabbitMQ) and
+**Context.** Clarifying `docs/tmp/rabbitmq-and-db-split-plan.md`: the broker change (Doctrine→RabbitMQ) and
 the storage change (shared→separate DBs) are independent axes. The full plan = both; **Variant B**
 = broker swap alone.
 
@@ -1184,7 +1186,7 @@ needed? storage: independent scaling needed?) → dated decision entry.
 ## 2026-11-22T14:45Z — RabbitMQ + DB split: plan drafted, decision pending validation
 
 **Context.** Re-evaluating the 14:40Z "keep Doctrine" decision by drafting the full migration plan
-(`rabbitmq-and-db-split-plan.md`): RabbitMQ transport + separate aggregator/ingestion databases.
+(`docs/tmp/rabbitmq-and-db-split-plan.md`): RabbitMQ transport + separate aggregator/ingestion databases.
 
 **State.** The plan exists, the tradeoffs are tabled (§5), five open decisions are named (§6).
 Nothing implemented. The 14:40Z decision stands until the tradeoffs are validated and the go is
@@ -1301,7 +1303,7 @@ re-ingestion diff source; matches the build-plan transport note.
 **Why.** The bulkhead rule exists because consumers that make partner HTTP block each other. Our
 Stage B is DB-only — no partner calls at consume time — so one homogeneous queue is correct;
 partner isolation lives entirely on the pull side. If Stage B ever calls a supplier, split transports
-per supplier (shape documented in `phase2-review-findings.md` §7.1).
+per supplier (shape documented in `docs/tmp/phase2-review-findings.md` §7.1).
 
 **What would change it.** Stage B gaining outbound HTTP (should not happen — canonical write is
 local).

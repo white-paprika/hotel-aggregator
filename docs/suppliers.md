@@ -1,26 +1,26 @@
 # Supplier Contracts Reference
 
-> A ground-truth reference for the two simulated suppliers (`supplier1-sim`, `supplier2-sim`) that the aggregator must integrate with. It captures behaviour, wire contracts, failure surfaces, and — most importantly — the differences that the canonical layer, the Gateway, and the booking SAGA have to absorb.
+> A ground-truth reference for the four simulated suppliers (`supplier1-sim` … `supplier4-sim`) that the aggregator must integrate with. It captures behaviour, wire contracts, failure surfaces, and — most importantly — the differences that the canonical layer, the Gateway, and the booking SAGA have to absorb.
 >
-> Source of truth: the simulator source in `supplier1-sim/` and `supplier2-sim/`. This doc mirrors those implementations, not the wishful thinking of the plan.
+> Source of truth: the simulator source in `supplier1-sim/` … `supplier4-sim/`. This doc mirrors those implementations, not the wishful thinking of the plan.
 
 ---
 
 ## 1. How to read this
 
-All three suppliers are **stateful HTTP simulators**. They are deliberately different on purpose: Supplier 1 models a *large, batch-fed, real-time-priced* supplier; Supplier 2 a *small, file-fed, webhook-booking* supplier; Supplier 3 a *medium, scroll-api, polling-booking* supplier. Every difference below is a deliberate teaching seam for the aggregator.
+All four suppliers are **stateful HTTP simulators**. They are deliberately different on purpose: Supplier 1 models a *large, batch-fed, real-time-priced* supplier; Supplier 2 a *small, file-fed, webhook-booking* supplier; Supplier 3 a *medium, scroll-api, polling-booking* supplier; Supplier 4 a *tiered-scale, chunked-stream* supplier with huge (5–10 MiB) records and ingestion-only endpoints. Every difference below is a deliberate teaching seam for the aggregator.
 
 They share a **common skeleton** (same middleware, same admin surface shape, same idempotency semantics, same single-worker runtime model) but a **different contract surface** (delivery mode, price model, booking signature *and outcome mode*, error codes, rate limits).
 
 Everything you need to integrate lives in four layers per supplier:
 
-| Layer | Supplier 1 | Supplier 2 | Supplier 3 |
-|---|---|---|---|
-| **Delivery / ingestion** | `GET /dump/hotels.jsonl` (+ `GET /api/hotels/{id}` point lookup) | `GET /dump/hotels.xml` (single file, no pagination) | `GET /api/hotels?cursor&limit` (scroll, no dump) |
-| **Real-time / offer** | `POST /api/offers` (prices, TTL 30 min) | **none** — price lives in the dump | **none** — price lives in the scroll pages |
-| **Booking** | `POST /api/bookings` (by `offer_id`, **sync** `201`) | `POST /api/booking` (by `hotel_id+room_type+nights`, **`202` + webhook**) | `POST /api/booking` (by `hotel_id+room_type+nights`, **`202` + status polling**) |
-| **Cancellation** | `POST /api/bookings/{ref}/cancel` (body `{reason}`) | `DELETE /api/booking/{ref}` (query `?reason&callback_url`) | `POST /api/cancellations` (body `{booking_ref, reason}`) |
-| **Control (test-only)** | `/admin/*` | `/admin/*` | `/admin/*` |
+| Layer | Supplier 1 | Supplier 2 | Supplier 3 | Supplier 4 |
+|---|---|---|---|---|
+| **Delivery / ingestion** | `GET /dump/hotels.jsonl` (+ `GET /api/hotels/{id}` point lookup) | `GET /dump/hotels.xml` (single file, no pagination) | `GET /api/hotels?cursor&limit` (scroll, no dump) | `GET /dump/hotels.jsonl` (incremental, **chunked-streamed**, byte-bounded pages) |
+| **Real-time / offer** | `POST /api/offers` (prices, TTL 30 min) | **none** — price lives in the dump | **none** — price lives in the scroll pages | **none** — offers are a follow-up |
+| **Booking** | `POST /api/bookings` (by `offer_id`, **sync** `201`) | `POST /api/booking` (by `hotel_id+room_type+nights`, **`202` + webhook**) | `POST /api/booking` (by `hotel_id+room_type+nights`, **`202` + status polling**) | **none yet — follow-up** |
+| **Cancellation** | `POST /api/bookings/{ref}/cancel` (body `{reason}`) | `DELETE /api/booking/{ref}` (query `?reason&callback_url`) | `POST /api/cancellations` (body `{booking_ref, reason}`) | **none yet — follow-up** |
+| **Control (test-only)** | `/admin/*` | `/admin/*` | `/admin/*` | `/admin/*` |
 
 ---
 

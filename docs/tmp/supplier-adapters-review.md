@@ -143,7 +143,7 @@ loss. No action.
 | R2 (`parseUpdatedAt` hoisted) | **done** | now in `AbstractPullAdapter`, signature `(string $value, string $supplierCode)` |
 | R3 (`nextOverlap()` extracted) | **done** | S1 cursor arithmetic is a named invariant now |
 | R4 (`firstHeader()` helper) | **done** | in `AbstractPullAdapter`, used by S1 |
-| S1 (rawPayload cap) | **superseded** | the 256 KiB marker was a stopgap; replaced by the no-silent-truncation policy — contract + quarantine (S1–S3) and tiered storage (new S4). Plan: `docs/raw-payload-policy-and-tiering-plan.md` |
+| S1 (rawPayload cap) | **superseded** | the 256 KiB marker was a stopgap; replaced by the no-silent-truncation policy — contract + quarantine (S1–S3) and tiered storage (new S4). Plan: `docs/tmp/raw-payload-policy-and-tiering-plan.md` |
 | S2 (jsonl line-length guard) | **planned** | folded into Phase A of the policy plan (max line bytes = contract limit → reject + quarantine) |
 | O1 (streamed reading) | **planned in A7** | S2 XML streaming + chunked pages are now scoped (see policy plan §A7); S1 jsonl line streaming stays deferred |
 
@@ -159,4 +159,4 @@ verbatim `raw_payload` was gone. Resolution decided:
   (inline ≤ 256 KiB, blob + `raw_payload_ref` above), content-addressed,
   write-ahead, orphan GC.
 
-Full step-by-step plan: `docs/raw-payload-policy-and-tiering-plan.md`.
+Full step-by-step plan: `docs/tmp/raw-payload-policy-and-tiering-plan.md`.

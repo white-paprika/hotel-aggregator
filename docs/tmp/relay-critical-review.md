@@ -92,13 +92,13 @@ semantics. The actionable items are operational: the claim-query scan (F1), miss
 ## Proposed follow-up plan
 
 1. **F1**: migration adding the two partial indexes (BitmapOr-friendly) + explain in
-   `docs/outbox-relay-publish-ordering.md`.
+   `docs/tmp/outbox-relay-publish-ordering.md`.
 2. **F2**: inject `CounterInterface` into `OutboxRelay`; emit
    `ingestion.relay.{published,failed,dropped}` per drain; test assertions.
 3. **F3**: move the two timeouts into env vars used by both the DSN strings (compose) and the
    guard (env-processor in `services.yaml`).
 4. **F4/F5**: document the shutdown bound and the crash-stall tuning in
-   `docs/outbox-relay-publish-ordering.md`; no code (unless a mid-batch `shouldStop` break is
+   `docs/tmp/outbox-relay-publish-ordering.md`; no code (unless a mid-batch `shouldStop` break is
    wanted).
 5. Verify: lint, unit, functional, rebuild, live smoke.
 

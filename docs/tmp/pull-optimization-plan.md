@@ -1,7 +1,7 @@
 # Pull optimization plan — batching the ingestion write path
 
 Status: **IMPLEMENTED** (Phase A + B + cursor persistence). Scope: Lever 1 of
-`docs/outbox-relay-publish-ordering.md` §7 "Highload levers" — the pull-side write bottleneck.
+`docs/tmp/outbox-relay-publish-ordering.md` §7 "Highload levers" — the pull-side write bottleneck.
 
 ---
 
@@ -105,7 +105,7 @@ Statements drop from 2M to **2 × (M/1000)** per million rows.
 
 1. Phase A (page-level transaction) + tests.
 2. Phase B (multi-row port methods + Doctrine impls) + tests.
-3. Benchmark (§8), then update `docs/outbox-relay-publish-ordering.md` §7 as implemented +
+3. Benchmark (§8), then update `docs/tmp/outbox-relay-publish-ordering.md` §7 as implemented +
    decision-log entry with the numbers.
 
 ## 8. Benchmark targets (OPEN — to agree)

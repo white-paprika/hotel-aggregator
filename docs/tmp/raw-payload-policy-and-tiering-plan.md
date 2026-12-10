@@ -1,7 +1,7 @@
 # Raw Payload Policy & Tiered Storage Plan
 
 > Step-by-step plan, all open questions resolved (§D). Supersedes the S1
-> stopgap (256 KiB marker) from `docs/supplier-adapters-review.md` and answers
+> stopgap (256 KiB marker) from `docs/tmp/supplier-adapters-review.md` and answers
 > the open question there.
 >
 > **Status: Phase A (A1–A7) and Phase B (B1–B7) are IMPLEMENTED and committed**

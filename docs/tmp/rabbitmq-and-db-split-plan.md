@@ -7,6 +7,13 @@
 > Trigger being considered: "separate databases per runtime" (+ anticipation of Phase 4/5 broker
 > features). **Nothing here is implemented yet.**
 >
+> **Update (2026-12-10): the broker axis is now implemented** — not as a plain transport swap but as
+> the **outbox + relay** variant: the pull writes an outbox table, the resident `ingestion:relay`
+> publishes to RabbitMQ (AMQP), `aggregator-worker` consumes. See
+> `docs/tmp/outbox-relay-publish-ordering.md` (Option B + lease renewal) and `docs/decision-log.md`
+> 2026-11-27 → 2026-12-08. The **storage axis (separate DBs) is still open** — that half of this
+> plan remains the standing proposal; the shared `app-db` is still the coupling.
+>
 > **The two axes are orthogonal.** (1) broker: Doctrine queue → RabbitMQ. (2) storage: shared DB →
 > separate DBs. This document plans **both** (the full migration). §9 plans **the broker swap alone**
 > (RabbitMQ on the shared DB) — half the effort, none of the reversals, and it is the right first

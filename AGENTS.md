@@ -16,7 +16,7 @@ A **hotel booking aggregator** — an educational pet project demonstrating dist
 |---|---|
 | `supplier1-sim`, `supplier2-sim`, `supplier3-sim` | **DONE**, fully implemented + tested |
 | `supplier4-sim` (tiered-scale jsonl, ingestion-only) | **DONE** (Phase B) — booking endpoints are a documented follow-up |
-| `app/` — aggregator + gateway (in-process) + ingestion, **Symfony 7.4 modular monolith** | **Phase 1 (skeleton) + Phase 2 (ingestion + canonical) + Phase B (S4 + tiered blobs) DONE** — two runtimes, `/health`, DDD+Hexagonal+Clean |
+| `app/` — aggregator + gateway (in-process) + ingestion, **Symfony 7.4 modular monolith** | **Phase 1 (skeleton) + Phase 2 (ingestion + canonical) + Phase B (S4 + tiered blobs) + pull/relay hardening DONE** — three runtimes (web / worker / relay), `/health`, DDD+Hexagonal+Clean |
 | `docs/` (requirements, build plan, suppliers contract, design framework) | **DONE**, kept in sync |
 | `compose.yaml`, `postgres/init`, `postman/` | **DONE** |
 
@@ -27,29 +27,38 @@ The **next milestone** (per `docs/build-plan.md`) is **Phase 3 — Search + cach
 
 ```
 .
-├── compose.yaml                     # Postgres(s) + Redis(es) + RabbitMQ + 3 sims + aggregator + aggregator-worker + supplier-ingestion
-├── app/                             # Symfony 7.4 modular monolith (aggregator + in-process gateway + ingestion worker)
+├── compose.yaml                     # Postgres(s) + Redis(es) + RabbitMQ + MinIO + 4 sims + aggregator + aggregator-worker + supplier-ingestion
+├── app/                             # Symfony 7.4 modular monolith: aggregator (web) + aggregator-worker (consume) + supplier-ingestion (relay); gateway folded in as in-process ports
 ├── supplier1-sim/                   # large supplier: jsonl dump + real-time offers + sync booking
 ├── supplier2-sim/                   # small supplier: XML dump + async booking via webhook
 ├── supplier3-sim/                   # medium supplier: scroll API + async booking via polling
 ├── supplier4-sim/                   # tiered-scale supplier: jsonl with ~10% 5-10 MiB records (Phase B; ingestion-only)
 ├── postgres/init/                   # creates supplier1/supplier2/supplier3/supplier4 databases
 ├── postman/suppliers.postman_collection.json
-└── docs/
+└── docs/                            # permanent docs live here; plans & reviews live in tmp/
     ├── suppliers.md                 # THE supplier contracts (source of truth)
     ├── aggregator-requirements.md   # FR/NFR + canonical data model (golden record)
     ├── build-plan.md                # Phase 0–7 roadmap + transport decision
     ├── design-framework.md          # the thinking method (how we approach design)
-    ├── phase1-skeleton-plan.md      # Phase 1 implementation plan (Symfony 7.4 / DDD / Hexagonal / Clean)
-    ├── phase2-ingestion-plan.md     # Phase 2 implementation plan (adapters → normalized events → canonical)
-    ├── phase2-review.md             # exhaustive walkthrough: flows, files, failures, transport (self-review/interview)
-    ├── phase2-review-findings.md    # decision-log: plan v1 gaps vs service-design notes (applied) + app/ critique
     ├── decision-log.md              # timestamped decisions + triggers to reopen them (consult before revisiting)
-    ├── phaseB-implementation.md     # Phase B narrative: what/why + full troubleshooting log (dive-in record)
-    ├── load-test-readiness-plan.md  # what must be true before load-testing: fixes (R1-R4), harness, scenarios, acceptance criteria
-    ├── owner-plan.md                # the owner's own plan (from the Symfony docs) + validation vs the implementation
-    ├── rabbitmq-and-db-split-plan.md # proposal: RabbitMQ transport + separate DBs (tradeoffs tabled, not implemented)
-    └── runtime-and-infrastructure-guide.md  # everything outside src/: Docker/FrankenPHP/Caddy/Runtime/env/healthchecks (interview-prep)
+    ├── healthchecks.md              # the two health layers: container healthchecks + role-filtered /health probes
+    ├── runtime-supervision-explainer.md # how the three app containers are started/supervised in prod
+    ├── shell-scripts-explained.md   # noob-friendly walkthrough of every app/docker script
+    ├── runtime-and-infrastructure-guide.md  # everything outside src/: Docker/FrankenPHP/Caddy/Runtime/env/healthchecks (interview-prep)
+    └── tmp/                         # TEMPORARY: plans + reviews of done/pending work (moved here 2026-12-10)
+        ├── phase1-skeleton-plan.md      # Phase 1 plan (IMPLEMENTED)
+        ├── phase2-ingestion-plan.md     # Phase 2 plan (implemented & verified)
+        ├── phase2-review.md             # exhaustive walkthrough (self-review/interview)
+        ├── phase2-review-findings.md    # plan v1 gaps vs service-design notes (APPLIED)
+        ├── phaseB-implementation.md     # Phase B narrative + troubleshooting record
+        ├── raw-payload-policy-and-tiering-plan.md # Phase A/B plan (IMPLEMENTED)
+        ├── pull-optimization-plan.md    # batching the write path (IMPLEMENTED)
+        ├── outbox-relay-publish-ordering.md # relay design, Option B + lease (IMPLEMENTED)
+        ├── relay-critical-review.md     # outbox relay critical review (2026-11-27)
+        ├── supplier-adapters-review.md  # pull adapters critical review
+        ├── ingestion-deep-review.md     # whole-pipeline review (2026-12-08)
+        ├── rabbitmq-and-db-split-plan.md # PENDING: DB split still open (broker axis done)
+        └── load-test-readiness-plan.md  # PENDING: R1-R4 + harness still open
 ```
 
 This whole folder is **one private monorepo** (`white-paprika/hotel-aggregator` on GitHub). `app/` was originally its own repo; its history was imported intact via `git subtree add --prefix app` (the older commits show up in `git log` under `app/`), so changes vs. the pristine Symfony skeleton remain reviewable as a diff.
@@ -93,29 +102,31 @@ Redis client = **`predis/predis`** (pure PHP, no extension). `num 1` workers kep
 
 ## 6. The task (v1 plan — see `docs/build-plan.md` + `docs/aggregator-requirements.md`)
 
-Build the app services in **one Symfony 7.4 codebase** (`app/`) with **two runtimes** (modular monolith, DDD + Hexagonal + Clean Architecture):
+Build the app services in **one Symfony 7.4 codebase** (`app/`) with **three runtimes** (modular monolith, DDD + Hexagonal + Clean Architecture):
 
 1. **aggregator** (FrankenPHP web runtime) — canonical model (golden record + provenance bridge), search API, booking SAGA, outbox/inbox, idempotency, caching. The **gateway is folded in** as in-process ports (`SupplierClient`, `CancellationClient`) + per-supplier adapters.
-2. **supplier-ingestion** (`messenger:consume` worker runtime) — pull the 4 catalogs (jsonl/xml/scroll) → normalized events → Postgres queue consumed with `SKIP LOCKED`; S4's oversized snapshots are tiered write-ahead into minio (inline ≤ 256 KiB, blob + ref above).
+2. **supplier-ingestion** (relay runtime) — resident `ingestion:relay` moves outbox rows to RabbitMQ (claim → publish → mark with lease + renewal; no network call inside a DB transaction). The **one-shot** `ingestion:pull {s1|s2|s3|s4}` pulls the 4 catalogs (jsonl/xml/scroll), gates each record against the supplier contract, quarantines rejects, and writes raw snapshots + normalized events in one transaction (the outbox table).
+3. **aggregator-worker** (`messenger:consume ingestion`) — consumes `NormalizedHotelEvent` from AMQP → canonical write (golden record + provenance bridge) with `message_id` inbox dedupe and LWW.
 
 **Canonical data model (agreed):** golden record + provenance bridge —
 - `canonical_hotels` (`BIGSERIAL id`, city, name, coords, star_rating, …) + `supplier_hotel_links` (FK, `match_method`, `confidence_score`, `is_locked`, `raw_payload JSONB` — **nullable when tiered**, `raw_payload_ref JSONB` — exactly one of the two is non-null, DB CHECK).
 - `canonical_room_types` + `supplier_room_type_links` (same pattern).
 - **No `supplier_rooms` table** — supplier rooms/types live in `raw_payload`.
 - **Tiered storage (Phase B):** snapshots > 256 KiB become zstd blobs in minio (`supplier-blobs`, content-addressed `{sha256}.zst`), written **write-ahead** (before the page transaction — a crash leaves an orphan, never a dangling ref); the hot path never touches blobs; `ingestion:blob-gc` sweeps orphans, `ingestion:raw-snapshot` reads them back.
+- **Contract gate + quarantine (Phase A):** every record is validated at the normalization point against the per-supplier contract (S1–S3: 256 KiB max record; S4: 16 MiB + field caps). Violations are **rejected, never truncated**: identified records land in `raw_quarantine` with a machine-readable `RejectionReason`; transport/page-level corruption (no record identity) fails the pull loudly.
 - `HotelMatcher` / `RoomTypeMatcher` ports isolate v1 deterministic matching from v2 fuzzy matching.
 
 **Booking SAGA:** `RESERVE_LOCAL → CALL_SUPPLIER → CONFIRM / COMPENSATING`. Because S2/S3 are async, the client contract is **uniform `202` + `GET /bookings/{id}` status**, and `CALL_SUPPLIER` completes synchronously (S1), via webhook receiver `AWAIT_WEBHOOK` (S2, with `message_id` inbox dedupe), or via polling batch `AWAIT_POLL` (S3). Cancellation is async too and compensation must await its terminal event.
 
 ## 7. Key design decisions & open threads (landmarks)
 
-- **Architecture = Symfony 7.4 + DDD + Hexagonal + Clean** for `app/` (NOT the sims' hand-rolled router/middleware). Each feature module (`CatalogFeature`, `BookingFeature`, `IngestionFeature`) has `API` (ports) / `Application` / `Domain` (zero framework deps) / `Infrastructure`; the API port is folded inside each feature (blog "Additional Info" variant).
+- **Architecture = Symfony 7.4 + DDD + Hexagonal + Clean** for `app/` (NOT the sims' hand-rolled router/middleware). Each feature module (`CatalogFeature`, `IngestionFeature`; `BookingFeature` lands with Phase 5) has `API` (ports) / `Application` / `Domain` (zero framework deps) / `Infrastructure`; the API port is folded inside each feature (blog "Additional Info" variant).
 - **Gateway = in-process ports** (DECIDED): `SupplierClient` + `CancellationClient` ports + per-supplier adapters live inside the aggregator (no separate service). Kept behind ports so it can be extracted later.
 - **The "bookable unit" is a canonical offer** (aggregator-minted `offer_id`), not a room or room type. S1 wraps the native `offer_id`; S2/S3 offers are synthetic (`hotel_id + room_type + nights`).
 - **Matching is deterministic in v1, fuzzy-ready** (`confidence`, `is_locked`, offline matchers) — no fuzzy on the hot path.
 - **"from" price** = min per-night across suppliers; S1's contribution is a cached/representative price (no live call per hotel in city list).
-- **Transport (ingestion → aggregator) = Postgres queue + `SKIP LOCKED`**, not RabbitMQ (both services share `app-db`). Revisit only if per-service DBs / independent scaling.
-- **Tests must run with Postgres AND Redis** now (E2E boots the kernel in-process; SimCase clears state and skips if infra missing).
+- **Transport (ingestion → aggregator) = Postgres outbox + RabbitMQ relay** (REOPENED 2026-11-22 — supersedes the earlier "Postgres queue, no RabbitMQ" decision; entries in `docs/decision-log.md` 2026-11-22 → 2026-12-08): the pull writes raw snapshots + normalized events to an outbox table **in one transaction**; the resident `ingestion:relay` publishes them to AMQP (claim → publish → mark, lease + renewal, fail-fast on send errors); `aggregator-worker` consumes. Publishing is at-least-once — the `message_id` inbox absorbs duplicates. The per-service **DB split is still not done** (see `docs/tmp/rabbitmq-and-db-split-plan.md`).
+- **Tests:** the unit suite runs with no infra; the functional suite needs real Postgres + Redis (+ minio for blob paths) and runs in Docker against `app_test`; on the host `.env.test` falls back to SQLite for local-only runs (Postgres-specific behavior is exercised in Docker).
 
 ## 8. How to run & test
 
@@ -138,19 +149,24 @@ docker compose exec supplier2-sim php bin/generate-fixtures supplier2 --hotels=1
 docker compose exec supplier3-sim php bin/generate-fixtures supplier3 --hotels=5000
 docker compose exec supplier4-sim php bin/generate-fixtures supplier4 --hotels=200   # 20 rich (~5-10 MiB each)
 
-# pull each supplier into the canonical store
-docker compose exec aggregator-worker php bin/console ingestion:pull s1   # s2, s3, s4 likewise
+# pull each supplier into the canonical store (one-shot; the relay inside supplier-ingestion
+# ships the events to RabbitMQ, aggregator-worker consumes them)
+docker compose exec supplier-ingestion php bin/console ingestion:pull s1   # s2, s3, s4 likewise
+# outbox: the relay runs inside supplier-ingestion; run by hand only for debugging
+docker compose exec supplier-ingestion php bin/console ingestion:relay -vv
+docker compose exec supplier-ingestion php bin/console ingestion:outbox-purge --dry-run   # retention sweep report
+docker compose exec supplier-ingestion php bin/console ingestion:outbox-purge              # delete published rows older than 7 days
 # tiered blobs: inspect / garbage-collect
-docker compose exec aggregator-worker php bin/console ingestion:raw-snapshot s4 S4-H-000010        # fetch the blob body
-docker compose exec aggregator-worker php bin/console ingestion:raw-snapshot s4 S4-H-000010 --info # just the pointer
-docker compose exec aggregator-worker php bin/console ingestion:blob-gc --dry-run                   # report orphans
-docker compose exec aggregator-worker php bin/console ingestion:blob-gc                             # sweep them (7-day grace)
+docker compose exec supplier-ingestion php bin/console ingestion:raw-snapshot s4 S4-H-000010        # fetch the blob body
+docker compose exec supplier-ingestion php bin/console ingestion:raw-snapshot s4 S4-H-000010 --info # just the pointer
+docker compose exec supplier-ingestion php bin/console ingestion:blob-gc --dry-run                   # report orphans
+docker compose exec supplier-ingestion php bin/console ingestion:blob-gc                             # sweep them (7-day grace)
 ```
 
 App (`app/`) — Symfony 7.4, **requires PHP 8.5** (`XMLReader::fromStream()`):
 ```bash
 # health check (aggregator on :8084)
-curl localhost:8084/health    # -> 200 {"status":"ok","checks":{"db":"ok"}}
+curl localhost:8084/health    # -> 200 {"status":"ok","checks":{...}}; 503 {"status":"degraded",...} when a probe fails (role-filtered probes)
 
 # tests — run in the 8.5 image (the host may still be on 8.3, where
 # XMLReader::fromStream does not exist; the image is the source of truth)
@@ -199,6 +215,7 @@ Test counts at last full run: **S1 = 42, S2 = 54, S3 = 45, S4 = 21** (all green)
 ## 9. Conventions & gotchas
 
 **App (`app/`):** Symfony 7.4, PHP 8.5, `declare(strict_types=1)`, PSR-4 `App\` → `src/`. DDD layering per feature (`API`/`Application`/`Domain`/`Infrastructure`); Domain must have zero framework deps. Doctrine entities live in `Infrastructure/Persistence/Doctrine/Entity` (not `src/Entity`).
+- Messenger: no `doctrine_transaction` middleware — atomicity is owned by the writer/handler through the explicit `UnitOfWork` port; the ingestion transport retries 6× (2 s start, ×2, 60 s cap ≈ 2 min) before the `failed` DLQ.
 
 **Sims (hand-rolled, NOT reused by `app/`):**
 
@@ -215,12 +232,22 @@ Test counts at last full run: **S1 = 42, S2 = 54, S3 = 45, S4 = 21** (all green)
 
 - `docs/suppliers.md` — authoritative supplier contracts (endpoints, errors, rate limits, differences, aggregation challenges).
 - `docs/aggregator-requirements.md` — FR-1..FR-7, NFR-1..NFR-7, canonical data model, traceability.
-- `docs/build-plan.md` — Phase 0–7, transport note (Postgres queue, not RabbitMQ).
+- `docs/build-plan.md` — Phase 0–7, transport note (superseded: Postgres outbox + RabbitMQ relay).
 - `docs/design-framework.md` — the 8-step design method (requirements → source-of-truth → invariants → normalization point → service boundaries → sync/concurrent/cache/degradation → schema-from-queries → stress questions).
-- `docs/phase1-skeleton-plan.md` — Phase 1 implementation plan (Symfony 7.4 / DDD / Hexagonal / Clean, two runtimes).
-- `docs/phase2-ingestion-plan.md` — Phase 2 implementation plan (pull adapters → `NormalizedHotelEvent` → canonical golden-record + provenance bridge).
-- `docs/phase2-review.md` — exhaustive walkthrough: every file/call in Stage A+B, the message types, the Doctrine transport lifecycle, and the full failure taxonomy (retries, `ingestion_failures`, `poisoned_messages`, `failed`).
-- `docs/phase2-review-findings.md` — decision-log: each finding of the critical review (now APPLIED into the phase2 plan) + honest `app/` critique + what was validated; use it to explain decisions to interviewers.
+- `docs/tmp/phase1-skeleton-plan.md` — Phase 1 implementation plan (Symfony 7.4 / DDD / Hexagonal / Clean, two runtimes).
+- `docs/tmp/phase2-ingestion-plan.md` — Phase 2 implementation plan (pull adapters → `NormalizedHotelEvent` → canonical golden-record + provenance bridge).
+- `docs/tmp/phase2-review.md` — exhaustive walkthrough: every file/call in Stage A+B, the message types, the Doctrine transport lifecycle, and the full failure taxonomy (retries, `ingestion_failures`, `poisoned_messages`, `failed`).
+- `docs/tmp/phase2-review-findings.md` — decision-log: each finding of the critical review (now APPLIED into the phase2 plan) + honest `app/` critique + what was validated; use it to explain decisions to interviewers.
 - `docs/decision-log.md` — timestamped decisions with rationale + the triggers that would reopen each one (e.g. "keep Doctrine queue until separate DBs / throughput / broker features").
-- `docs/rabbitmq-and-db-split-plan.md` — proposal: RabbitMQ transport + separate aggregator/ingestion databases (tradeoffs tabled in §5, open decisions in §6, not implemented).
-- `docs/runtime-and-infrastructure-guide.md` — everything outside `src/`: Docker/Compose/FrankenPHP/Caddy/Symfony Runtime/env & config/healthchecks/two runtimes + interview Q&A bank.
+- **Plans & reviews of done/pending phases live in `docs/tmp/`** — see `docs/tmp/README.md` for the folder rules; listed below for discoverability.
+- `docs/tmp/rabbitmq-and-db-split-plan.md` — proposal: broker + separate databases; the broker axis is now implemented via the outbox relay, the DB split is still open.
+- `docs/tmp/supplier-adapters-review.md` — critical review of the four pull adapters (findings severity-tagged).
+- `docs/tmp/raw-payload-policy-and-tiering-plan.md` — Phase A (contract gate + quarantine) + Phase B (tiered storage) plan; IMPLEMENTED.
+- `docs/tmp/outbox-relay-publish-ordering.md` — relay design: publish-in-transaction, Option B + lease renewal (IMPLEMENTED).
+- `docs/tmp/relay-critical-review.md` — critical review of the outbox relay (2026-11-27) + second-pass findings.
+- `docs/tmp/pull-optimization-plan.md` — batching the ingestion write path, page-level transactions (IMPLEMENTED).
+- `docs/tmp/ingestion-deep-review.md` — whole-pipeline review: pull + relay + handle (2026-12-08).
+- `docs/healthchecks.md` — the two health layers: container healthchecks + role-filtered `/health` probes.
+- `docs/runtime-supervision-explainer.md` — how the three app containers are started/supervised in prod, restarts, memory.
+- `docs/shell-scripts-explained.md` — noob-friendly line-by-line walkthrough of every `app/docker` script.
+- `docs/runtime-and-infrastructure-guide.md` — everything outside `src/`: Docker/Compose/FrankenPHP/Caddy/Symfony Runtime/env & config/healthchecks/three runtimes + interview Q&A bank.

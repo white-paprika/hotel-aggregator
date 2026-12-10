@@ -1,12 +1,12 @@
 # Aggregator — Requirements
 
-> Companion to [`suppliers.md`](./suppliers.md) (the two supplier contracts), [`build-plan.md`](./build-plan.md) (phased roadmap), and [`design-framework.md`](./design-framework.md) (the method). This is the functional + non-functional spec the aggregator is built and validated against — **Phase 0** of the build plan.
+> Companion to [`suppliers.md`](./suppliers.md) (the four supplier contracts), [`build-plan.md`](./build-plan.md) (phased roadmap), and [`design-framework.md`](./design-framework.md) (the method). This is the functional + non-functional spec the aggregator is built and validated against — **Phase 0** of the build plan.
 
 ---
 
 ## 1. Context & scope
 
-The aggregator sources hotel/room inventory from three heterogeneous suppliers, unifies it into a canonical model, exposes a search API, and orchestrates bookings. It must absorb supplier differences (delivery format, freshness, booking signature, booking outcome mode) so the API surface and booking flow never leak them.
+The aggregator sources hotel/room inventory from four heterogeneous suppliers, unifies it into a canonical model, exposes a search API, and orchestrates bookings. It must absorb supplier differences (delivery format, freshness, booking signature, booking outcome mode) so the API surface and booking flow never leak them.
 
 In scope: canonical model, ingestion, search API, booking saga, per-supplier integration via the Gateway, caching, observability. Out of scope: payment, notification, fuzzy matching.
 

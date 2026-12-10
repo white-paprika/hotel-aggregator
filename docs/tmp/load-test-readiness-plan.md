@@ -6,9 +6,15 @@
 > tiered-storage machinery exists but several operational edges and all of
 > the instrumentation do not.
 >
-> Status: **plan; nothing here is implemented.** Readiness fixes (R1–R4) are
-> cheap and should land before any serious run — they are exactly the things
-> that would corrupt load-test results today.
+> Status: **plan; the readiness fixes and harness are still not implemented**
+> (verified 2026-12-10: R1 lock TTL is still 3600s with no SIGTERM release,
+> R2 sim test DBs not split, R3 no dev cache script, R4 cadence hardcoded,
+> H1 pull stats absent). Work since writing (2026-12-08/09) landed *other*
+> plans' hardening — relay claim/lease guards, batch 100, outbox purge, retry
+> window, pull batching — see `pull-optimization-plan.md` and
+> `relay-critical-review.md`. Readiness fixes (R1–R4) are cheap and should
+> land before any serious run — they are exactly the things that would
+> corrupt load-test results today.
 
 ---
 

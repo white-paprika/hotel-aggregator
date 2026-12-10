@@ -108,7 +108,7 @@ CMD ["frankenphp", "run", "--config", "/app/Caddyfile"]
 The default process. This is **exec form** (a JSON array): no shell wrapper, so `frankenphp` is **PID 1**. PID 1 matters: the kernel routes signals (SIGTERM on `docker stop`, SIGINT on Ctrl-C) directly to it, and it's PID 1's job to forward them. With shell form (`CMD frankenphp run …`), `/bin/sh` would be PID 1 and often *swallows* signals → 10-second forced-kill delays on stop.
 
 > **Interview question:** "Why is the worker service running the same image with a different command?"
-> **Answer:** one image, two entry points — the aggregator runs Caddy's `CMD`; `supplier-ingestion` overrides it with `command: ["php", "bin/console", "messenger:consume", "ingestion", "-vv"]`. Same codebase (modular monolith), two *runtimes*.
+> **Answer:** one image, three entry points — the aggregator runs Caddy's `CMD`; `aggregator-worker` overrides it with `worker-entrypoint.sh` → `messenger:consume ingestion`; `supplier-ingestion` overrides it with `ingestion-entrypoint.sh` → the resident `ingestion:relay`. Same codebase (modular monolith), three *runtimes* (web / worker / relay).
 
 ### 1.3 `.dockerignore`
 
@@ -362,15 +362,18 @@ Also: `use_savepoints` was removed and `controller_resolver.auto_mapping` set to
 framework:
     messenger:
         transports:
-            ingestion: 'doctrine://default?queue_name=ingestion&auto_setup=1'
+            ingestion: '%env(MESSENGER_TRANSPORT_DSN)%'   # amqp://…/canonical
+            failed: '%env(FAILED_TRANSPORT_DSN)%'         # amqp://…/failed (DLQ)
             sync: 'sync://'
-        routing: { }   # Phase 2: route NormalizedHotelEvent → ingestion
+        routing:
+            App\CatalogFeature\API\Event\NormalizedHotelEvent: ingestion
 ```
 
-- **Doctrine transport** = a Postgres **queue table** (`messenger_messages`). The `queue_name` column supports several logical queues in one table — the project's chosen alternative to RabbitMQ (both runtimes share `app-db`, see the transport note in `build-plan.md`).
-- `auto_setup=1` — the worker auto-`CREATE`s the table on first use (no migrations needed for the skeleton). Phase 2+ can switch to real migrations.
-- `sync://` — the "do it in the same process, right now" transport, useful in tests/CLI.
-- `routing:` maps message classes → transports; empty until the normalized events exist.
+- **Transport = RabbitMQ (AMQP)** since 2026-11-22. The pull does **not** write to the broker directly: it writes an **outbox table** in the same transaction as the raw snapshot, and the resident `ingestion:relay` (claim → publish → mark, lease + renewal) ships rows to AMQP — see `tmp/outbox-relay-publish-ordering.md`. The consumer (`aggregator-worker`) reads AMQP; the `message_id` inbox absorbs at-least-once duplicates.
+- **No `doctrine_transaction` middleware** — atomicity is owned by the writer/handler through the explicit `UnitOfWork` port (an ambient transaction would silently degrade the raw-SQL steps).
+- **Retries:** 6 retries, 2 s start, ×2, 60 s cap ≈ 2 min before the `failed` DLQ; the handler is idempotent, so a DB blip must not dump the backlog into `failed`.
+- `sync://` — the "do it in the same process, right now" transport, used by tests (the functional suite swaps `ingestion`/`failed` to `sync://` in `when@test`, so no ext-amqp is needed).
+- `routing:` maps message classes → transports: `NormalizedHotelEvent` → `ingestion`.
 
 ### 4.7 `monolog.yaml`
 
@@ -425,16 +428,17 @@ php -r 'exit(str_contains(@file_get_contents("http://localhost/health") ?: "", "
 
 - `app-db`: `pg_isready -U app -d app` — Postgres's own liveness tool; exit 0 = accepting connections.
 - `redis`: `redis-cli ping` → `PONG`.
-- `supplier-ingestion`: `php /app/bin/console messenger:stats` — boots the kernel and asks Messenger for per-transport queue depths. It proves the worker's three dependencies at once: PHP runs, kernel compiles, `app-db` reachable + `messenger_messages` table exists. 30s interval / 5 retries / 20s start_period: it's a *batch* consumer, so sluggishness tolerance is higher than the web service.
+- `aggregator-worker` and `supplier-ingestion`: `php /app/bin/console messenger:stats` — boots the kernel and asks Messenger for per-transport queue depths (AMQP stats). It proves: PHP runs, kernel compiles, the AMQP config resolves. 30s interval / 5 retries / 20s start_period: both are *batch* processes, so sluggishness tolerance is higher than the web service.
 
 ---
 
-## 6. The two-runtime design & the Messenger worker
+## 6. The three-runtime design & the Messenger worker
 
-**One image, two `CMD`s** is the physical realization of the *modular monolith with two runtimes* decision:
+**One image, three `CMD`s** is the physical realization of the *modular monolith with three runtimes* decision:
 
-- `aggregator` — interactive, latency-sensitive; horizontal scale = more workers/containers.
-- `supplier-ingestion` — batch, throughput-oriented; `messenger:consume ingestion -vv` polls the Doctrine transport (Phase 6 will add `--time-limit`/`--memory-limit` and the `SKIP LOCKED` claim loop for concurrent consumers).
+- `aggregator` (web) — interactive, latency-sensitive; horizontal scale = more FrankenPHP workers/containers.
+- `aggregator-worker` — batch, throughput-oriented; `messenger:consume ingestion --time-limit=3600 --memory-limit=96M` consumes `NormalizedHotelEvent` from AMQP.
+- `supplier-ingestion` (relay) — the resident `ingestion:relay` (claim → publish → mark, lease + renewal, cooperative SIGTERM stop, memory-limit recycle); the pull itself is a one-shot command run on demand.
 
 `bin/console` works in the same container because `autoload_runtime.php` + the Runtime component route it to the console runner (§2.4). `APP_RUNTIME` is set only on the aggregator — harmless either way, but it signals intent: worker mode is a web-runtime concern.
 
@@ -485,7 +489,7 @@ php -r 'exit(str_contains(@file_get_contents("http://localhost/health") ?: "", "
 21. *How does attribute routing work in 7.4?* → `routing.controllers` loads routes from every service tagged `routing.controller` (auto-tagged by `#[Route]`).
 22. *Why is the Doctrine entity not `final`?* → ORM lazy-ghost proxies extend entities; final breaks proxy generation.
 23. *Why feature-scoped ORM mappings?* → entities live in each feature's Infrastructure (DDD layering), each mapping block per feature.
-24. *What's the Doctrine messenger transport?* → Postgres table queue (`messenger_messages`), `queue_name` for logical queues, `auto_setup` creates it.
+24. *What's the transport now?* → RabbitMQ via a Postgres outbox: the pull writes snapshot + event atomically to the outbox table, `ingestion:relay` publishes to AMQP (at-least-once), `aggregator-worker` consumes; `message_id` inbox dedupe absorbs duplicates.
 25. *What's `fingers_crossed`?* → buffered debug logs flushed only on error; prod logs = JSON to stderr (structured, shippable, keeps stdout clean).
 26. *What does `%env(resolve:…)%` do?* → expands `%params%` inside env values (e.g. `%kernel.project_dir%` in the sqlite test DSN).
 
@@ -495,9 +499,9 @@ php -r 'exit(str_contains(@file_get_contents("http://localhost/health") ?: "", "
 29. *What is `start_period` for?* → grace for kernel boot/container compile so slow first start isn't counted as failure.
 30. *Exit codes?* → 0 healthy, 1 unhealthy, 2 reserved.
 
-**Two runtimes**
-31. *Why one image, two services?* → modular monolith; same code, two `CMD`s; shared `app-db` makes the Postgres queue viable (no broker).
-32. *What runs the ingestion worker?* → `messenger:consume ingestion -vv`; same image, command override; healthchecked via `messenger:stats`.
+**Three runtimes**
+31. *Why one image, three services?* → modular monolith; same code, three `CMD`s; shared `app-db` hosts the outbox, RabbitMQ carries the events, and the relay decouples "write atomically" from "publish to a broker".
+32. *What runs the ingestion worker?* → `aggregator-worker` runs `messenger:consume ingestion`; `supplier-ingestion` runs the resident `ingestion:relay`; both healthchecked via `messenger:stats`.
 
 ---
 

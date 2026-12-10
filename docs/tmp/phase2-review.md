@@ -267,7 +267,7 @@ write path is completely independent of the web runtime.
   `supplier_hotel_links.raw_payload`); the resident `ingestion:relay` claims rows under a lease
   (`FOR UPDATE SKIP LOCKED` + `claimed_at`), publishes to `canonical` OUTSIDE any transaction
   (lease renewed mid-batch), then marks only the proven ids `published_at` (Option B — see
-  `docs/outbox-relay-publish-ordering.md`). At-least-once: a crash or lease expiry between publish
+  `docs/tmp/outbox-relay-publish-ordering.md`). At-least-once: a crash or lease expiry between publish
   and mark duplicates a message — the inbox dedupes it.
 - **Consume:** `aggregator-worker` runs `messenger:consume ingestion` (AMQP) — acks on success,
   requeues/rejects on failure. `PoisonTolerantSerializer` still wraps the signing serializer, so a

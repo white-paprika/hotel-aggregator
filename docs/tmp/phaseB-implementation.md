@@ -3,7 +3,7 @@
 > The authoritative "dive-in" record of everything built from Phase B onward:
 > what, why, and every problem hit along the way. Cross-references the
 > decision log (`docs/decision-log.md`) and the plan
-> (`docs/raw-payload-policy-and-tiering-plan.md`), which carry the formal
+> (`docs/tmp/raw-payload-policy-and-tiering-plan.md`), which carry the formal
 > decisions; this file is the narrative + troubleshooting record for a reader
 > who must understand today's code.
 >
@@ -15,7 +15,7 @@
 ## 1. Scope
 
 Phase B = **Supplier 4 (legitimately huge records) + tiered blob storage**,
-per `docs/raw-payload-policy-and-tiering-plan.md` B1–B7, plus two deliberate
+per `docs/tmp/raw-payload-policy-and-tiering-plan.md` B1–B7, plus two deliberate
 decisions that shaped it:
 
 1. **Transport divergence** (decision 2026-12-02): S1's dump became *buffered*
@@ -312,5 +312,5 @@ supplier1-sim (42) — all green at the time of writing.
 - `compose.yaml`, `compose.prod.yaml`, `postgres/init/01-create-databases.sql`,
   `postman/suppliers.postman_collection.json`
 - `docs/suppliers.md` (§6 S4 + §7 glance table + §9 gotchas + cheat sheet),
-  `docs/decision-log.md` (three entries), `docs/raw-payload-policy-and-tiering-plan.md`
+  `docs/decision-log.md` (three entries), `docs/tmp/raw-payload-policy-and-tiering-plan.md`
   (B1–B7 adjustments + follow-ups), `AGENTS.md`

@@ -23,16 +23,23 @@ Compose: one **Symfony 7.4 codebase** (`app/`) with **two runtimes** — `aggreg
 
 The three sims already implement the heterogeneous contracts (S1 dump+offers+sync booking, S2 dump+`202`+webhook, S3 scroll+`202`+polling) with externalized runtime state (bookings in Postgres, idempotency/rate-limits in Redis) — see `suppliers.md`.
 
-**Exit:** `docker compose up` brings up `supplier-db`, `supplier-redis`, `app-db`, `redis`, all three sims, `aggregator`, and `supplier-ingestion` — all healthy; `curl localhost:8084/health` → `200 {"status":"ok","checks":{"db":"ok"}}`. **DONE** (details in `phase1-skeleton-plan.md`).
+**Exit:** `docker compose up` brings up `supplier-db`, `supplier-redis`, `app-db`, `redis`, `rabbitmq`, `minio`, all four sims, `aggregator`, `aggregator-worker`, and `supplier-ingestion` — all healthy; `curl localhost:8084/health` → `200 {"status":"ok","checks":{...}}`. **DONE** (details in `tmp/phase1-skeleton-plan.md`).
 
 ## Phase 2 — Ingestion + canonical layer
 
 - jsonl/xml/**scroll** adapters → one `NormalizedHotelEvent` / `NormalizedRoomEvent`.
 - Ingestion queue + consumer; canonical write with the **golden record + provenance bridge** model (see `aggregator-requirements.md`): `canonical_hotels` + `supplier_hotel_links` (with `raw_payload`, `confidence_score`, `is_locked`), `canonical_room_types` + `supplier_room_type_links`, seeded deterministically; `HotelMatcher` / `RoomTypeMatcher` ports.
 - **No `supplier_rooms` table** — supplier rooms/types live in `raw_payload`.
-- **Transport:** Postgres-backed queue consumed with `SELECT … FOR UPDATE SKIP LOCKED` (no RabbitMQ in v1 — see note below).
+- **Transport (superseded):** the plan started on a Postgres queue; since 2026-11-27 the pull writes an outbox table and the resident `ingestion:relay` publishes to RabbitMQ (see the updated transport note below).
 
-**Exit:** S1, S2 and S3 all land in canonical tables; redelivering a normalized event does not double-write; the room-type grouping (`one group, several offers`) resolves via the seeded links.
+**Exit:** S1, S2 and S3 all land in canonical tables; redelivering a normalized event does not double-write; the room-type grouping (`one group, several offers`) resolves via the seeded links. **DONE** (incl. S4 — see Phase B below; details in `tmp/phase2-ingestion-plan.md`, `tmp/pull-optimization-plan.md`, `tmp/raw-payload-policy-and-tiering-plan.md`).
+
+## Phase B — Supplier 4 + tiered blobs (inserted after Phase 2)
+
+- S4 adapter (chunked-streamed jsonl, byte-bounded pages, ~10% 5–10 MiB records) + **tiered snapshots**: inline ≤ 256 KiB in `supplier_hotel_links.raw_payload`, zstd blobs in minio above (content-addressed `{sha256}.zst`, written **write-ahead**).
+- Contract gate + quarantine at the normalization point — rejects are quarantined with a machine-readable `RejectionReason`, never truncated; transport/page-level corruption fails the pull loudly.
+
+**Exit:** `ingestion:pull s4` lands 200 hotels incl. ~20 rich records with blob refs; `ingestion:raw-snapshot` reads blobs back; `ingestion:blob-gc` reports/deletes orphans. **DONE** (details in `tmp/raw-payload-policy-and-tiering-plan.md`, `tmp/phaseB-implementation.md`).
 
 ## Phase 3 — Search + cache + SQL
 
@@ -73,6 +80,14 @@ The three sims already implement the heterogeneous contracts (S1 dump+offers+syn
 ---
 
 ## Transport note (why no RabbitMQ in v1)
+
+> **Superseded (2026-11-22).** The design below was replaced by a **Postgres outbox + RabbitMQ relay**:
+> the pull writes raw snapshots + normalized events to an outbox table in one transaction, the resident
+> `ingestion:relay` publishes to AMQP (claim → publish → mark, lease + renewal, fail-fast on send errors),
+> and `aggregator-worker` consumes. At-least-once publishing is absorbed by the `message_id` inbox.
+> Rationale/mechanics: `tmp/outbox-relay-publish-ordering.md`, `tmp/relay-critical-review.md`, `tmp/pull-optimization-plan.md`;
+> decisions: `decision-log.md` 2026-11-22 → 2026-12-08. The per-service DB split remains open
+> (`tmp/rabbitmq-and-db-split-plan.md`). The text below is kept as the historical rationale.
 
 The ingestion → aggregator queue is a **Postgres table + `SKIP LOCKED`**, not RabbitMQ. This only works because **ingestion and aggregator share the one app Postgres (`app-db`)** — the plan already puts raw supplier snapshots, the ingestion queue, and the canonical model in the same PostgreSQL. (The sims have their own `supplier-db`; our services never touch it — they talk to the sims over HTTP only.)
 
